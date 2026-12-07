@@ -1,6 +1,10 @@
 # Wikipedia Edit Stream
 
-A local streaming analytics project for Vietnamese Wikipedia article edits. The implemented M1 path sends selected event fields from Kafka through a PyFlink DataStream job into ClickHouse and writes finalized UTC minute KPIs. It uses synthetic input; Wikimedia EventStreams and Grafana are not connected yet.
+A local streaming analytics project for Vietnamese Wikipedia article edits. The current pipeline is Kafka → PyFlink → ClickHouse → Grafana. It counts edits per finalized UTC minute and has been verified with synthetic input. Ingestion from Wikimedia EventStreams is not implemented yet.
+
+- [Local setup and dashboard](docs/setup.md)
+- [Pipeline architecture](docs/architecture.md)
+- [Event contract and ClickHouse tables](docs/data.md)
 
 ## Persistent Flink session
 
@@ -96,7 +100,7 @@ The sink has no checkpoint configured. This path does not verify at-least-once d
 
 For the PyFlink M1 job, the four counters use `StreamingRuntimeContext.get_metrics_group()`. The ClickHouse password is mounted as the Compose secret `pyflink_clickhouse_password` and read from `/run/secrets/pyflink_clickhouse_password` by TaskManager-side HTTP writes. The TaskManager does not receive the password as an environment variable, avoiding exposure when Beam serializes its environment in error logs. The JobManager also receives `CLICKHOUSE_PASSWORD` through Compose; the Python job driver does not read it.
 
-The tracked local M1 acceptance fixture uses synthetic events dated `2020-01-02`; it does not contact Wikimedia. The first KPI appears only after event-time progress advances the watermark past the window end; waiting for wall-clock time alone does not close it. Run the fixture with a fresh random Compose project and its new ClickHouse volume. The Java source is a historical reference; the current fixture uses PyFlink.
+This walkthrough sends synthetic events dated `2020-01-02`; it does not contact Wikimedia. The first KPI appears only after event-time progress advances the watermark past the window end; waiting for wall-clock time alone does not close it. Run the fixture with a fresh random Compose project and its new ClickHouse volume. The Java source is a historical reference; the current fixture uses PyFlink.
 
 To run the fixture manually from tracked files, create a random local password, port, project and topic, then build and start Compose:
 
@@ -110,7 +114,17 @@ make up
 make submit TOPIC="$TOPIC"
 ```
 
-After the M1 job is `RUNNING`, publish A and an out-of-scope event using B's ID and a far-future event time. Wait until REST reports `filtered_events=1`; discover `currentInputWatermark` through the finalized-minute KPI vertex's subtask 0 metrics and confirm it is finite, no earlier than `2020-01-02T10:00:00Z` minus 30 seconds, and before the target window ends. Confirm the KPI query returns no row. This verifies scope filtering occurs before deduplication and watermark assignment. Then publish the in-scope B followed by C, duplicate A, one malformed JSON line, and W:
+After the M1 job is `RUNNING`, publish A and an out-of-scope event using B's ID and a far-future event time:
+
+```sh
+printf '%s\n' \
+  '{"event_id":"A","event_time":"2020-01-02T10:00:05Z","wiki":"viwiki","namespace":0,"type":"edit"}' \
+  '{"event_id":"B","event_time":"2020-01-02T10:05:00Z","wiki":"enwiki","namespace":0,"type":"edit"}' | \
+  docker compose --project-name "$PROJECT" exec -T kafka \
+    /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server kafka:9092 --topic "$TOPIC"
+```
+
+Wait until REST reports `filtered_events=1`; discover `currentInputWatermark` through the finalized-minute KPI vertex's subtask 0 metrics and confirm it is finite, no earlier than `2020-01-02T10:00:00Z` minus 30 seconds, and before the target window ends. Confirm the KPI query returns no row. This verifies scope filtering occurs before deduplication and watermark assignment. Then publish the in-scope B followed by C, duplicate A, one malformed JSON line, and W:
 
 ```sh
 python3 - <<'PY' | docker compose --project-name "$PROJECT" exec -T kafka \

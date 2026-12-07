@@ -17,3 +17,10 @@ target/
 # Local runtime output
 *.log
 /checkpoints/
+
+# Local-only tests, fixtures, and acceptance evidence
+tests/
+**/src/test/
+/fixtures/
+/evidence/
+/LEARNING_TRACKER.md
