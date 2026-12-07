@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""PyFlink M1 pipeline for finalized Vietnamese Wikipedia edit minutes."""
+
+import argparse
+import base64
+from datetime import datetime, timedelta, timezone
+import json
+import os
+import re
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+from pyflink.common import Types
+from pyflink.common.time import Duration, Time
+from pyflink.common.serialization import SimpleStringSchema
+from pyflink.common.watermark_strategy import TimestampAssigner, WatermarkStrategy
+from pyflink.datastream import StreamExecutionEnvironment
+from pyflink.datastream.connectors.kafka import KafkaSource, KafkaOffsetsInitializer
+from pyflink.datastream.data_stream import DataStreamSink
+from pyflink.datastream.functions import (
+    AggregateFunction,
+    KeyedProcessFunction,
+    ProcessFunction,
+    ProcessWindowFunction,
+)
+from pyflink.datastream.output_tag import OutputTag
+from pyflink.datastream.state import StateTtlConfig, ValueStateDescriptor
+from pyflink.datastream.window import TumblingEventTimeWindows
+from pyflink.java_gateway import get_gateway
+
+
+FIELDS = {"event_id", "event_time", "wiki", "namespace", "type"}
+TABLES = {"wiki_events", "wiki_metrics_1m"}
+EVENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
+EVENT_TIME = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\Z"
+)
+LATE = OutputTag("late-events", Types.PICKLED_BYTE_ARRAY())
+
+
+def reject_json_constant(value):
+    raise ValueError("invalid JSON number")
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def parse_event(raw):
+    try:
+        event = json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_json_constant)
+        if not isinstance(event, dict) or set(event) != FIELDS:
+            raise ValueError("unexpected event shape")
+        event_id, event_time = event["event_id"], event["event_time"]
+        wiki, namespace, event_type = event["wiki"], event["namespace"], event["type"]
+        if not isinstance(event_id, str) or not EVENT_ID.fullmatch(event_id):
+            raise ValueError("invalid event ID")
+        if not isinstance(event_time, str) or not EVENT_TIME.fullmatch(event_time):
+            raise ValueError("invalid event time")
+        parsed_time = datetime.fromisoformat(event_time.replace("Z", "+00:00"))
+        if parsed_time.tzinfo is None:
+            raise ValueError("event time must include a timezone")
+        if not isinstance(wiki, str) or not wiki.strip():
+            raise ValueError("invalid wiki")
+        if isinstance(namespace, bool) or not isinstance(namespace, int):
+            raise ValueError("invalid namespace")
+        if not -(2**31) <= namespace < 2**31:
+            raise ValueError("namespace is out of range")
+        if not isinstance(event_type, str) or not event_type.strip():
+            raise ValueError("invalid event type")
+        utc_time = parsed_time.astimezone(timezone.utc)
+        event_ms = (utc_time - datetime(1970, 1, 1, tzinfo=timezone.utc)) // timedelta(milliseconds=1)
+        utc_ms = datetime.fromtimestamp(event_ms // 1000, timezone.utc).replace(
+            microsecond=(event_ms % 1000) * 1000
+        )
+        return {
+            "event_id": event_id,
+            "event_time": utc_ms.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+            "event_time_ms": event_ms,
+            "wiki": wiki,
+            "namespace": namespace,
+            "type": event_type,
+        }
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        return None
+
+
+class ParseEvents(ProcessFunction):
+    def open(self, runtime_context):
+        self.invalid = runtime_context.get_metrics_group().counter("invalid_events")
+
+    def process_element(self, raw, _context):
+        event = parse_event(raw)
+        if event is None:
+            self.invalid.inc()
+        else:
+            yield event
+
+
+class ScopeFilter(ProcessFunction):
+    def open(self, runtime_context):
+        self.filtered = runtime_context.get_metrics_group().counter("filtered_events")
+
+    def process_element(self, event, _context):
+        if event["wiki"] == "viwiki" and event["namespace"] == 0 and event["type"] == "edit":
+            yield event
+        else:
+            self.filtered.inc()
+
+
+class Deduplicate(KeyedProcessFunction):
+    def open(self, runtime_context):
+        ttl = (
+            StateTtlConfig.new_builder(Time.hours(24))
+            .set_update_type(StateTtlConfig.UpdateType.OnCreateAndWrite)
+            .set_state_visibility(StateTtlConfig.StateVisibility.NeverReturnExpired)
+            .build()
+        )
+        descriptor = ValueStateDescriptor("seen-event-id", Types.BOOLEAN())
+        descriptor.enable_time_to_live(ttl)
+        self.seen = runtime_context.get_state(descriptor)
+        self.duplicates = runtime_context.get_metrics_group().counter("duplicate_events")
+
+    def process_element(self, event, _context):
+        if self.seen.value():
+            self.duplicates.inc()
+        else:
+            self.seen.update(True)
+            yield event
+
+
+class EventTimestampAssigner(TimestampAssigner):
+    def extract_timestamp(self, event, _record_timestamp):
+        return event["event_time_ms"]
+
+
+class CountEdits(AggregateFunction):
+    def create_accumulator(self):
+        return 0
+
+    def add(self, _event, count):
+        return count + 1
+
+    def get_result(self, count):
+        return count
+
+    def merge(self, left, right):
+        return left + right
+
+
+class AttachWindow(ProcessWindowFunction):
+    def process(self, wiki, context, counts):
+        yield {
+            "wiki": wiki,
+            "window_start": datetime.fromtimestamp(
+                context.window().start // 1000, timezone.utc
+            ).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+            "edit_count": next(iter(counts)),
+        }
+
+
+class CountLate(ProcessFunction):
+    def open(self, runtime_context):
+        self.late = runtime_context.get_metrics_group().counter("late_events")
+
+    def process_element(self, event, _context):
+        self.late.inc()
+        yield event
+
+
+def clickhouse_insert(table, row):
+    if table not in TABLES:
+        raise ValueError("unknown ClickHouse table")
+    base_url = os.environ["CLICKHOUSE_URL"].rstrip("/")
+    user = os.environ["CLICKHOUSE_USER"]
+    with open("/run/secrets/pyflink_clickhouse_password", encoding="utf-8") as password_file:
+        password = password_file.read().strip()
+    query = f"INSERT INTO smoke.{table} FORMAT JSONEachRow"
+    payload = (json.dumps(row, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
+    credentials = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
+    request = Request(
+        f"{base_url}/?{urlencode({'query': query})}",
+        data=payload,
+        headers={"Authorization": f"Basic {credentials}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=5) as response:
+            if response.status < 200 or response.status >= 300:
+                raise RuntimeError("ClickHouse insert failed")
+    except Exception:
+        raise RuntimeError("ClickHouse insert failed") from None
+
+
+class WriteDetail:
+    def __call__(self, event):
+        clickhouse_insert(
+            "wiki_events",
+            {key: event[key] for key in ("event_id", "event_time", "wiki", "namespace", "type")},
+        )
+        return event
+
+
+class WriteMetric:
+    def __call__(self, metric):
+        clickhouse_insert("wiki_metrics_1m", metric)
+        return metric
+
+
+def add_discarding_sink(stream, name):
+    jvm = get_gateway().jvm
+    sink = jvm.org.apache.flink.streaming.api.functions.sink.DiscardingSink()
+    return DataStreamSink(stream._j_data_stream.addSink(sink)).name(name)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--topic", required=True)
+    topic = parser.parse_args().topic
+    source = (
+        KafkaSource.builder()
+        .set_bootstrap_servers(os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092"))
+        .set_topics(topic)
+        .set_group_id(f"wikipedia-edit-stream-m1-{topic}")
+        .set_starting_offsets(KafkaOffsetsInitializer.earliest())
+        .set_value_only_deserializer(SimpleStringSchema())
+        .build()
+    )
+    env = StreamExecutionEnvironment.get_execution_environment()
+    raw = env.from_source(source, WatermarkStrategy.no_watermarks(), "kafka-events")
+    parsed = raw.process(ParseEvents()).name("parse-events")
+    matching = parsed.process(ScopeFilter()).name("scope-filter")
+    unique = matching.key_by(lambda event: event["event_id"], Types.STRING()).process(
+        Deduplicate()
+    ).name("deduplicate-events")
+    timed = unique.assign_timestamps_and_watermarks(
+        WatermarkStrategy.for_bounded_out_of_orderness(Duration.of_seconds(30)).with_timestamp_assigner(
+            EventTimestampAssigner()
+        )
+    )
+
+    detail_rows = timed.map(WriteDetail(), Types.PICKLED_BYTE_ARRAY()).name("write-wiki-events")
+    add_discarding_sink(detail_rows, "clickhouse-wiki-events").set_parallelism(1)
+
+    windows = (
+        timed.key_by(lambda event: event["wiki"], Types.STRING())
+        .window(TumblingEventTimeWindows.of(Time.minutes(1)))
+        .allowed_lateness(0)
+        .side_output_late_data(LATE)
+    )
+    metrics = windows.aggregate(CountEdits(), AttachWindow()).name("finalized-minute-kpi")
+    metric_rows = metrics.map(WriteMetric(), Types.PICKLED_BYTE_ARRAY()).name("write-wiki-metrics")
+    add_discarding_sink(metric_rows, "clickhouse-wiki-metrics").set_parallelism(1)
+
+    late_events = metrics.get_side_output(LATE).process(CountLate()).name("late-event-counter")
+    add_discarding_sink(late_events, "discard-counted-late-events")
+    env.execute(f"wikipedia-edit-stream-m1-{topic}")
+
+
+if __name__ == "__main__":
+    main()

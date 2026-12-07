@@ -25,21 +25,29 @@ services:
       - kafka-data:/var/lib/kafka/data
 
   jobmanager:
-    image: flink:1.20.3-scala_2.12-java17
+    image: wikipedia-edit-stream-flink:1.20.3-pyflink
+    build:
+      context: ./pyflink-job
     command: jobmanager
     environment:
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: jobmanager
         parallelism.default: 1
+        python.client.executable: /opt/pyflink/venv/bin/python3
+        python.executable: /opt/pyflink/venv/bin/python3
       CLICKHOUSE_USER: flink_writer
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?Set CLICKHOUSE_PASSWORD in the environment}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       CLICKHOUSE_URL: http://clickhouse:8123
+    volumes:
+      - ./pyflink-job:/opt/flink/local-job:ro
     ports:
       - "127.0.0.1:${FLINK_UI_PORT:-8081}:8081"
 
   taskmanager:
-    image: flink:1.20.3-scala_2.12-java17
+    image: wikipedia-edit-stream-flink:1.20.3-pyflink
+    build:
+      context: ./pyflink-job
     command: taskmanager
     depends_on:
       - jobmanager
@@ -47,10 +55,13 @@ services:
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: jobmanager
         taskmanager.numberOfTaskSlots: 1
+        python.client.executable: /opt/pyflink/venv/bin/python3
+        python.executable: /opt/pyflink/venv/bin/python3
       CLICKHOUSE_USER: flink_writer
-      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?Set CLICKHOUSE_PASSWORD in the environment}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       CLICKHOUSE_URL: http://clickhouse:8123
+    secrets:
+      - pyflink_clickhouse_password
     deploy:
       resources:
         limits:
@@ -70,3 +81,7 @@ services:
 volumes:
   kafka-data:
   clickhouse-data:
+
+secrets:
+  pyflink_clickhouse_password:
+    environment: CLICKHOUSE_PASSWORD

@@ -1,0 +1,66 @@
+SHELL := /bin/sh
+.ONESHELL:
+.SHELLFLAGS := -eu -c
+.DEFAULT_GOAL := help
+
+override TOPIC := $(value TOPIC)
+export TOPIC
+
+ifneq ($(strip $(CLICKHOUSE_PASSWORD)),)
+export CLICKHOUSE_PASSWORD
+else
+unexport CLICKHOUSE_PASSWORD
+endif
+ifneq ($(origin FLINK_UI_PORT),undefined)
+export FLINK_UI_PORT
+endif
+ifneq ($(origin COMPOSE_PROJECT_NAME),undefined)
+export COMPOSE_PROJECT_NAME
+endif
+
+PYFLINK_JOB := /opt/flink/local-job/wiki_edits.py
+
+.PHONY: help up ps submit jobs
+
+help:
+	@printf '%s\n' 'make up                 Start the local stack and wait for readiness' \
+	  'make ps                 Show stack services' \
+	  'make submit TOPIC=name  Submit the detached PyFlink M1 job' \
+	  'make jobs               Show Flink jobs'
+
+up:
+	if [ -n "$${CLICKHOUSE_PASSWORD:-}" ]; then
+	  case "$$CLICKHOUSE_PASSWORD" in *[!0-9a-f]*) echo 'CLICKHOUSE_PASSWORD must be 64 lowercase hex characters' >&2; exit 2;; esac
+	  [ "$${#CLICKHOUSE_PASSWORD}" -eq 64 ] || { echo 'CLICKHOUSE_PASSWORD must be 64 lowercase hex characters' >&2; exit 2; }
+	elif [ ! -e .env ]; then
+	  umask 077
+	  password=$$(python3 -c 'import secrets; print(secrets.token_hex(32))')
+	  (set -C; printf 'CLICKHOUSE_PASSWORD=%s\n' "$$password" > .env) 2>/dev/null || true
+	fi
+	if [ -z "$${CLICKHOUSE_PASSWORD:-}" ]; then
+	  if [ ! -f .env ]; then
+	    echo 'CLICKHOUSE_PASSWORD is missing: set it in the environment or provide a Compose .env file' >&2
+	    exit 2
+	  fi
+	  python3 -c 'import pathlib,re,sys; v=next((x.split("=",1)[1].strip() for x in pathlib.Path(".env").read_text().splitlines() if x.startswith("CLICKHOUSE_PASSWORD=")),None); v=v[1:-1] if v and len(v)>=2 and v[0]==v[-1] and v[0] in ("\"",chr(39)) else v; ok=bool(v and re.fullmatch("[0-9a-f]{64}",v)); print("CLICKHOUSE_PASSWORD is missing from .env; set it in the environment or add it to .env" if v is None else "CLICKHOUSE_PASSWORD in .env is invalid; expected 64 lowercase hex characters",file=sys.stderr) if not ok else None; sys.exit(0 if ok else 2)'
+	fi
+	docker compose build jobmanager taskmanager
+	docker compose up -d --wait
+
+ps:
+	docker compose ps
+
+jobs:
+	docker compose exec -T jobmanager flink list
+
+submit:
+	case "$$TOPIC" in \
+	  ''|.|..|*[!a-zA-Z0-9._-]*) echo 'TOPIC must be a valid non-empty Kafka topic ID' >&2; exit 2;; \
+	esac
+	[ "$${#TOPIC}" -le 249 ] || { echo 'TOPIC exceeds Kafka’s 249-character limit' >&2; exit 2; }
+	for service in kafka jobmanager taskmanager clickhouse; do \
+	  container=$$(docker compose ps --status running -q "$$service"); \
+	  [ -n "$$container" ] || { echo "Stack is not ready ($$service); run make up first" >&2; exit 2; }; \
+	done
+	docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$TOPIC" --partitions 1 --replication-factor 1
+	docker compose exec -T jobmanager flink run -d -py $(PYFLINK_JOB) --topic "$$TOPIC"

@@ -1,8 +1,31 @@
 # Wikipedia Edit Stream
 
-A local streaming analytics project for Vietnamese Wikipedia article edits. The current M0 smoke path sends selected event fields from Kafka through a Flink Java DataStream job into ClickHouse. It uses synthetic input; Wikimedia EventStreams, finalized minute KPIs, and Grafana are not connected yet.
+A local streaming analytics project for Vietnamese Wikipedia article edits. The implemented M1 path sends selected event fields from Kafka through a PyFlink DataStream job into ClickHouse and writes finalized UTC minute KPIs. It uses synthetic input; Wikimedia EventStreams and Grafana are not connected yet.
 
-## M0 Kafka → Flink → ClickHouse
+## Persistent Flink session
+
+Use the Makefile workflow to build the shared Flink/PyFlink image once and keep the local stack running:
+
+```sh
+make up
+make ps
+make submit TOPIC=m1-session
+make jobs
+```
+
+`make up` waits for Compose service readiness; it does not guarantee the Flink REST API is already responding or that a TaskManager has registered a free slot. If a Flink command runs before registration, retry after checking `make jobs` and the Flink UI at <http://localhost:8081> (or the configured `FLINK_UI_PORT`). A nonempty `CLICKHOUSE_PASSWORD` supplied in the environment is validated and passed to Compose. Otherwise, Compose reads `.env`; if that file does not exist, `make up` creates it once with a random 64-character lowercase hex password and mode `0600`. Existing `.env` files are left untouched. Keep the same value for the lifetime of the existing local ClickHouse volume; subsequent runs do not reset or rotate it. To create the file yourself without risking an overwrite, use:
+
+```sh
+(umask 077; test -e .env || (set -C; printf 'CLICKHOUSE_PASSWORD=%s\n' "$(python3 -c 'import secrets; print(secrets.token_hex(32))')" > .env))
+```
+
+An empty or unprovided environment value does not override `.env`. `FLINK_UI_PORT` and `COMPOSE_PROJECT_NAME` overrides are passed through to Compose.
+
+`make up` builds the shared custom image from the pinned Flink 1.20.3 Java 17 image, installs `apache-flink==1.20.3`, and adds the pinned Kafka connector. `make submit TOPIC=...` validates the topic before invoking Docker, checks that all stack services are running, creates the topic if absent with one partition, and submits a detached `pyflink-job/wiki_edits.py` job. It uses the source mounted read-only in the JobManager; no build or dependency download occurs during submission. The job starts at the earliest available offset, so submitting against an existing topic can reprocess its historical events. Use a clean topic for each experiment. Cancel a running job with `docker compose exec -T jobmanager flink cancel <job-id>` before submitting a replacement. The target does not stop or reset services or volumes.
+
+## Historical M0 Java reference
+
+The Java M0 source and manual Maven/JAR commands below document an earlier revision. They are not the supported workflow on the current PyFlink stack. To run M0, check out the pre-PyFlink revision that contained the Java job and its matching Compose configuration; the commands below are not expected to work on the current Python stack.
 
 Requirements: Docker Compose, Python 3.10+ (for generating the sample timestamp), and access to a Docker daemon. The commands below work from a fresh clone and do not depend on the ignored local test harness.
 
@@ -70,26 +93,21 @@ The sink has no checkpoint configured. This path does not verify at-least-once d
 
 ## M1 finalized minute path
 
-M1 uses the same pinned Flink job artifact and Compose services. Its separate entrypoint validates the exact five-field event, filters to `wiki='viwiki'`, `namespace=0`, and `type='edit'` before deduplicating `event_id` and assigning watermarks, writes unique in-scope records to `smoke.wiki_events`, and writes only closed UTC minute counts to `smoke.wiki_metrics_1m`. A 30-second bounded-out-of-order watermark and zero allowed lateness close windows. A valid event arriving afterward remains in detail and increments `late_events`, without changing the finalized count. No checkpoint is configured.
 
-The local M1 acceptance fixture uses synthetic events dated `2020-01-02`; it does not contact Wikimedia. Build dependencies use the retained `wiki-m0-maven-cache` volume. The first KPI appears only after event-time progress advances the watermark past the window end; waiting for wall-clock time alone does not close it. To run the fixture with its M1 init SQL, use a fresh random Compose project and its new ClickHouse volume.
+For the PyFlink M1 job, the four counters use `StreamingRuntimeContext.get_metrics_group()`. The ClickHouse password is mounted as the Compose secret `pyflink_clickhouse_password` and read from `/run/secrets/pyflink_clickhouse_password` by TaskManager-side HTTP writes. The TaskManager does not receive the password as an environment variable, avoiding exposure when Beam serializes its environment in error logs. The JobManager also receives `CLICKHOUSE_PASSWORD` through Compose; the Python job driver does not read it.
+
+The tracked local M1 acceptance fixture uses synthetic events dated `2020-01-02`; it does not contact Wikimedia. The first KPI appears only after event-time progress advances the watermark past the window end; waiting for wall-clock time alone does not close it. Run the fixture with a fresh random Compose project and its new ClickHouse volume. The Java source is a historical reference; the current fixture uses PyFlink.
 
 To run the fixture manually from tracked files, create a random local password, port, project and topic, then build and start Compose:
 
 ```sh
 export CLICKHOUSE_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
 export FLINK_UI_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
-PROJECT="wiki-m1-$(python3 -c 'import secrets; print(secrets.token_hex(6))')"
-TOPIC="m1-smoke-$(python3 -c 'import secrets; print(secrets.token_hex(6))')"
-docker run --rm -v "$PWD:/workspace" -v wiki-m0-maven-cache:/root/.m2 \
-  -w /workspace/flink-job maven:3.9.9-eclipse-temurin-17 mvn -B clean package
-docker compose --project-name "$PROJECT" up -d --wait
-docker compose --project-name "$PROJECT" exec -T kafka /opt/kafka/bin/kafka-topics.sh \
-  --bootstrap-server kafka:9092 --create --topic "$TOPIC" --partitions 1 --replication-factor 1
-docker cp flink-job/target/wikipedia-edit-stream-flink.jar \
-  "$(docker compose --project-name "$PROJECT" ps -q jobmanager):/tmp/m1-job.jar"
-docker compose --project-name "$PROJECT" exec -T jobmanager flink run -d -c \
-  org.wikipedia.stream.WikipediaEditM1Job /tmp/m1-job.jar "$TOPIC"
+export COMPOSE_PROJECT_NAME="wiki-m1-$(python3 -c 'import secrets; print(secrets.token_hex(6))')"
+PROJECT="$COMPOSE_PROJECT_NAME"
+export TOPIC="m1-smoke-$(python3 -c 'import secrets; print(secrets.token_hex(6))')"
+make up
+make submit TOPIC="$TOPIC"
 ```
 
 After the M1 job is `RUNNING`, publish A and an out-of-scope event using B's ID and a far-future event time. Wait until REST reports `filtered_events=1`; discover `currentInputWatermark` through the finalized-minute KPI vertex's subtask 0 metrics and confirm it is finite, no earlier than `2020-01-02T10:00:00Z` minus 30 seconds, and before the target window ends. Confirm the KPI query returns no row. This verifies scope filtering occurs before deduplication and watermark assignment. Then publish the in-scope B followed by C, duplicate A, one malformed JSON line, and W:
