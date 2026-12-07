@@ -24,7 +24,7 @@ Open `http://127.0.0.1:3000` (or set `GRAFANA_UI_PORT`). Sign in as `admin` with
 
 ## See a point on the dashboard
 
-To reproduce the sample, follow the [manual fixture in the README](../README.md#m1-finalized-minute-path), which starts a separate Compose project with clean initial data. Start Grafana in that same shell with `make grafana-up` after setting its two passwords as above; set `GRAFANA_UI_PORT` first if the default port is busy. In Grafana, select an absolute UTC range around `2020-01-02 10:00`, such as `09:59` to `10:02`. The relative default range will not show historical sample data.
+To reproduce the sample, set a distinct `COMPOSE_PROJECT_NAME` before starting services, then follow the [synthetic demo in the README](../README.md#run-the-synthetic-demo) in that same shell. Start Grafana in that project with `make grafana-up` after setting its two passwords as above; set `GRAFANA_UI_PORT` first if the default port is busy. In Grafana, select an absolute UTC range around `2020-01-02 10:00`, such as `09:59` to `10:02`. The relative default range will not show historical sample data.
 
 Compare the displayed point to ClickHouse:
 
