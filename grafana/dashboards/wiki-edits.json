@@ -1,0 +1,43 @@
+{
+  "uid": "wiki-edits",
+  "title": "Vietnamese Wikipedia article edits",
+  "timezone": "utc",
+  "schemaVersion": 41,
+  "editable": false,
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Finalized edits per minute",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-kpi"
+      },
+      "gridPos": {"h": 12, "w": 24, "x": 0, "y": 0},
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "custom": {"spanNulls": false, "showPoints": "always"}
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-kpi"
+          },
+          "editorType": "sql",
+          "queryType": "timeseries",
+          "format": 1,
+          "rawSql": "SELECT window_start AS time, edit_count FROM smoke.wiki_metrics_1m FINAL WHERE wiki = 'viwiki' AND $__timeFilter_ms(window_start) ORDER BY time"
+        }
+      ]
+    }
+  ]
+}

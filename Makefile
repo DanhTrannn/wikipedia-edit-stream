@@ -20,13 +20,14 @@ endif
 
 PYFLINK_JOB := /opt/flink/local-job/wiki_edits.py
 
-.PHONY: help up ps submit jobs
+.PHONY: help up ps submit jobs grafana-up
 
 help:
 	@printf '%s\n' 'make up                 Start the local stack and wait for readiness' \
 	  'make ps                 Show stack services' \
 	  'make submit TOPIC=name  Submit the detached PyFlink M1 job' \
-	  'make jobs               Show Flink jobs'
+	  'make jobs               Show Flink jobs' \
+	  'make grafana-up         Provision the reader and start Grafana after make up'
 
 up:
 	if [ -n "$${CLICKHOUSE_PASSWORD:-}" ]; then
@@ -52,6 +53,14 @@ ps:
 
 jobs:
 	docker compose exec -T jobmanager flink list
+
+grafana-up:
+	@: "$${GRAFANA_CLICKHOUSE_PASSWORD:?Export GRAFANA_CLICKHOUSE_PASSWORD}"
+	: "$${GRAFANA_ADMIN_PASSWORD:?Export GRAFANA_ADMIN_PASSWORD}"
+	case "$$GRAFANA_CLICKHOUSE_PASSWORD" in *[!0-9a-f]*) echo 'GRAFANA_CLICKHOUSE_PASSWORD must be 64 lowercase hex characters' >&2; exit 2;; esac
+	[ "$${#GRAFANA_CLICKHOUSE_PASSWORD}" -eq 64 ] || { echo 'GRAFANA_CLICKHOUSE_PASSWORD must be 64 lowercase hex characters' >&2; exit 2; }
+	docker compose exec -T -e GRAFANA_CLICKHOUSE_PASSWORD clickhouse sh /docker-entrypoint-initdb.d/004-m2-grafana.sh
+	docker compose --profile grafana up -d --no-deps --build --wait grafana
 
 submit:
 	case "$$TOPIC" in \
