@@ -31,8 +31,12 @@ services:
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: jobmanager
         parallelism.default: 1
+      CLICKHOUSE_USER: flink_writer
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?Set CLICKHOUSE_PASSWORD in the environment}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      CLICKHOUSE_URL: http://clickhouse:8123
     ports:
-      - "127.0.0.1:8081:8081"
+      - "127.0.0.1:${FLINK_UI_PORT:-8081}:8081"
 
   taskmanager:
     image: flink:1.20.3-scala_2.12-java17
@@ -43,6 +47,10 @@ services:
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: jobmanager
         taskmanager.numberOfTaskSlots: 1
+      CLICKHOUSE_USER: flink_writer
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?Set CLICKHOUSE_PASSWORD in the environment}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      CLICKHOUSE_URL: http://clickhouse:8123
     deploy:
       resources:
         limits:
@@ -50,9 +58,14 @@ services:
 
   clickhouse:
     image: clickhouse/clickhouse-server:24.8.14.39-alpine
+    environment:
+      CLICKHOUSE_DB: smoke
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+      FLINK_WRITER_PASSWORD: ${CLICKHOUSE_PASSWORD:?Set CLICKHOUSE_PASSWORD in the environment}
     volumes:
       - clickhouse-data:/var/lib/clickhouse
       - ./clickhouse/init:/docker-entrypoint-initdb.d:ro
+      - ./clickhouse/users.d/00-default-loopback.xml:/etc/clickhouse-server/users.d/zz-default-loopback.xml:ro
 
 volumes:
   kafka-data:
