@@ -135,7 +135,8 @@ The M3 live smoke has been exercised with three normalized Wikimedia records thr
 | `clickhouse/` | Table initialization, users, and grants. |
 | `grafana/` | Datasource and dashboard provisioning. |
 | `docs/` | Setup, architecture, and data contract. |
-| `flink-job/` | Historical Java implementation; not used by `make submit`. |
+
+The original Java jobs are available in Git history at commit `211284d`.
 
 ## Documentation
 
