@@ -7,6 +7,8 @@ RUN apt-get update \
 
 RUN python3 -m venv /opt/pyflink/venv
 
+RUN mkdir -p /opt/flink/checkpoints && chown flink:flink /opt/flink/checkpoints
+
 RUN --mount=type=cache,target=/root/.cache/pip \
     /opt/pyflink/venv/bin/pip install --timeout 90 --retries 5 apache-flink==1.20.3
 

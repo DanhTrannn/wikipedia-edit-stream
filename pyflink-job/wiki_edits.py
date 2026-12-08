@@ -11,10 +11,12 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from pyflink.common import Types
+from pyflink.common.restart_strategy import RestartStrategies
 from pyflink.common.time import Duration, Time
 from pyflink.common.serialization import SimpleStringSchema
 from pyflink.common.watermark_strategy import TimestampAssigner, WatermarkStrategy
 from pyflink.datastream import StreamExecutionEnvironment
+from pyflink.datastream.checkpointing_mode import CheckpointingMode
 from pyflink.datastream.connectors.kafka import KafkaSource, KafkaOffsetsInitializer
 from pyflink.datastream.data_stream import DataStreamSink
 from pyflink.datastream.functions import (
@@ -221,7 +223,9 @@ def add_discarding_sink(stream, name):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--topic", required=True)
-    topic = parser.parse_args().topic
+    parser.add_argument("--checkpoint", action="store_true")
+    args = parser.parse_args()
+    topic = args.topic
     source = (
         KafkaSource.builder()
         .set_bootstrap_servers(os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092"))
@@ -232,6 +236,12 @@ def main():
         .build()
     )
     env = StreamExecutionEnvironment.get_execution_environment()
+    if args.checkpoint:
+        env.enable_checkpointing(5000)
+        checkpoint_config = env.get_checkpoint_config()
+        checkpoint_config.set_checkpointing_mode(CheckpointingMode.EXACTLY_ONCE)
+        checkpoint_config.set_checkpoint_storage_dir("file:///opt/flink/checkpoints")
+        env.set_restart_strategy(RestartStrategies.fixed_delay_restart(3, 5000))
     raw = env.from_source(source, WatermarkStrategy.no_watermarks(), "kafka-events")
     parsed = raw.process(ParseEvents()).name("parse-events")
     matching = parsed.process(ScopeFilter()).name("scope-filter")

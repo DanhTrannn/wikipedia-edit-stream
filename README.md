@@ -109,7 +109,7 @@ The detail table now contains `A`, `B`, `C`, and `D` for that minute. Grafana an
 
 ### Work on the job
 
-Keep the Flink cluster running. Edit `pyflink-job/wiki_edits.py` and submit again without rebuilding the runtime image. Cancel the previous job by its exact ID before replacing it. A fresh submission reads from the earliest available offset for its topic; checkpoint recovery is not configured.
+Keep the Flink cluster running. Edit `pyflink-job/wiki_edits.py` and submit again without rebuilding the runtime image. Cancel the previous job by its exact ID before replacing it. A regular submission starts with checkpointing disabled. To opt into local checkpoint recovery, submit with `make submit TOPIC=name CHECKPOINT=1`; see [Checkpoint recovery](docs/recovery.md) for the controlled TaskManager restart procedure and its limits.
 
 ### Bounded live smoke
 
@@ -142,10 +142,11 @@ The M3 live smoke has been exercised with three normalized Wikimedia records thr
 - [Local setup and dashboard](docs/setup.md)
 - [Pipeline architecture and processing rules](docs/architecture.md)
 - [Input event contract and ClickHouse tables](docs/data.md)
+- [Optional Flink checkpoint recovery](docs/recovery.md)
 
 ## Roadmap
 
 - [x] Run the local Kafka → PyFlink → ClickHouse pipeline and verify deduplication and late arrivals with synthetic events.
 - [x] Provision a Grafana dashboard and compare its finalized count with ClickHouse SQL.
 - [x] Add a producer that reads Wikimedia EventStreams and publishes only the normalized fields to Kafka.
-- [ ] Optional: verify Flink checkpoint recovery in a controlled restart test.
+- [x] Optional: verify Flink checkpoint recovery in a controlled TaskManager restart test; see [the local procedure and observed result](docs/recovery.md).

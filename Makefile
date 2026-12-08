@@ -4,7 +4,9 @@ SHELL := /bin/sh
 .DEFAULT_GOAL := help
 
 override TOPIC := $(value TOPIC)
+override CHECKPOINT := $(value CHECKPOINT)
 export TOPIC
+export CHECKPOINT
 
 ifneq ($(strip $(CLICKHOUSE_PASSWORD)),)
 export CLICKHOUSE_PASSWORD
@@ -25,7 +27,7 @@ PYFLINK_JOB := /opt/flink/local-job/wiki_edits.py
 help:
 	@printf '%s\n' 'make up                 Start the local stack and wait for readiness' \
 	  'make ps                 Show stack services' \
-	  'make submit TOPIC=name  Submit the detached PyFlink M1 job' \
+	  'make submit TOPIC=name [CHECKPOINT=1]  Submit the detached PyFlink job' \
 	  'make jobs               Show Flink jobs' \
 	  'make grafana-up         Provision the reader and start Grafana after make up' \
 	  'make live-smoke         Read Wikimedia for 120s and publish acknowledged viwiki edits'
@@ -72,9 +74,14 @@ submit:
 	  ''|.|..|*[!a-zA-Z0-9._-]*) echo 'TOPIC must be a valid non-empty Kafka topic ID' >&2; exit 2;; \
 	esac
 	[ "$${#TOPIC}" -le 249 ] || { echo 'TOPIC exceeds Kafka’s 249-character limit' >&2; exit 2; }
+	case "$${CHECKPOINT:-}" in \
+	  '') checkpoint_arg= ;; \
+	  1) checkpoint_arg=--checkpoint ;; \
+	  *) echo 'CHECKPOINT must be empty or 1' >&2; exit 2 ;; \
+	esac
 	for service in kafka jobmanager taskmanager clickhouse; do \
 	  container=$$(docker compose ps --status running -q "$$service"); \
 	  [ -n "$$container" ] || { echo "Stack is not ready ($$service); run make up first" >&2; exit 2; }; \
 	done
 	docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$TOPIC" --partitions 1 --replication-factor 1
-	docker compose exec -T jobmanager flink run -d -py $(PYFLINK_JOB) --topic "$$TOPIC"
+	docker compose exec -T jobmanager flink run -d -py $(PYFLINK_JOB) --topic "$$TOPIC" $$checkpoint_arg

@@ -41,6 +41,7 @@ services:
       CLICKHOUSE_URL: http://clickhouse:8123
     volumes:
       - ./pyflink-job:/opt/flink/local-job:ro
+      - flink-checkpoints:/opt/flink/checkpoints
     ports:
       - "127.0.0.1:${FLINK_UI_PORT:-8081}:8081"
 
@@ -62,6 +63,8 @@ services:
       CLICKHOUSE_URL: http://clickhouse:8123
     secrets:
       - pyflink_clickhouse_password
+    volumes:
+      - flink-checkpoints:/opt/flink/checkpoints
     deploy:
       resources:
         limits:
@@ -112,6 +115,7 @@ services:
 volumes:
   kafka-data:
   clickhouse-data:
+  flink-checkpoints:
 
 secrets:
   pyflink_clickhouse_password:
