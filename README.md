@@ -77,7 +77,7 @@ make submit TOPIC="$TOPIC"
 make jobs
 ```
 
-Once the job is `RUNNING`, publish three distinct edits, one duplicate, and an edit in the next minute to advance the watermark:
+Once the job is `RUNNING`, publish three distinct edits (including C, which is out of order), one duplicate, and an edit in the next minute to advance the watermark:
 
 ```sh
 printf '%s\n' \
@@ -105,7 +105,14 @@ printf '%s\n' '{"event_id":"D","event_time":"2020-01-02T10:00:50Z","wiki":"viwik
     --bootstrap-server kafka:9092 --topic "$TOPIC"
 ```
 
-The detail table now contains `A`, `B`, `C`, and `D` for that minute. Grafana and the KPI query still show `3`: D arrived after the window closed. A minute without a finalized row is not shown as zero.
+Wait until D appears in the detail table for that minute:
+
+```sh
+docker compose exec -T clickhouse clickhouse-client --user smoke_admin --query \
+  "SELECT event_id FROM smoke.wiki_events FINAL WHERE wiki = 'viwiki' AND event_time >= '2020-01-02 10:00:00' AND event_time < '2020-01-02 10:01:00' ORDER BY event_id"
+```
+
+The detail query shows `A`, `B`, `C`, and `D`. Grafana and the KPI query still show `3`: D arrived after the window closed. W is visible in detail in the next minute. A minute without a finalized row is not shown as zero. See the [event-by-event walkthrough](docs/data.md#walk-through-one-minute) for why each record is included or excluded.
 
 ### Work on the job
 
@@ -121,7 +128,7 @@ export KAFKA_TOPIC=wiki-live
 make live-smoke
 ```
 
-The producer connects to Wikimedia's recent-change SSE endpoint over TLS, drops canary and non-article Vietnamese edits, and publishes only the five contract fields. It exits after 120 seconds and reports each matching event only after Kafka acknowledges delivery. `make live-smoke` returns nonzero with a retryable message if the window receives no ACKed edits; an idle feed window does not prove a source or pipeline failure. The wall-clock duration can exceed the configured value by up to one in-flight socket read (bounded to 15 seconds), plus any bounded ACK wait. A sparse feed may produce no finalized minutes during the run. The topic must already exist; use `make submit TOPIC="$KAFKA_TOPIC"` to create it and start Flink, and use that same topic value for both commands. Use an operator-managed contact address, not personal information. An operator monitoring this repository could use a User-Agent such as `wikipedia-edit-stream/1.0 (+https://github.com/DanhTrannn/wikipedia-edit-stream; ops@example.org)`; replace the contact with a monitored address.
+The producer connects to Wikimedia's recent-change SSE endpoint over TLS, keeps only Vietnamese Wikipedia article edits, and publishes only the five contract fields. It reports each matching event after Kafka acknowledges delivery. The target runs with a 120-second limit, with possible extra time for one bounded socket read and any pending ACK. A zero-ACK run exits nonzero with a retryable message; sparse input can also leave minutes unfinalized. The topic must already exist; use `make submit TOPIC="$KAFKA_TOPIC"` to create it and start Flink, and use the same topic for both commands. Use an operator-managed contact, not personal information. See [troubleshooting](docs/setup.md#troubleshoot-an-empty-dashboard) to distinguish a source, processing, or dashboard issue.
 
 The M3 live smoke has been exercised with three normalized Wikimedia records through Kafka to ClickHouse; Grafana matched two finalized minutes with count `1` each. This is a bounded observation, not a resume or backfill guarantee. Synthetic and live demonstrations should use distinct `COMPOSE_PROJECT_NAME` values and volumes to keep their data separate.
 
@@ -140,10 +147,10 @@ The original Java jobs are available in Git history at commit `211284d`.
 
 ## Documentation
 
-- [Local setup and dashboard](docs/setup.md)
-- [Pipeline architecture and processing rules](docs/architecture.md)
-- [Input event contract and ClickHouse tables](docs/data.md)
-- [Optional Flink checkpoint recovery](docs/recovery.md)
+- [Local setup and troubleshooting](docs/setup.md) — isolate runs, check where data stopped, and preserve volumes.
+- [Pipeline architecture](docs/architecture.md) — service responsibilities, event time, watermark, and replay boundaries.
+- [Data contract and one-minute walkthrough](docs/data.md) — field rules, rejected records, and ClickHouse output keys.
+- [Checkpoint recovery](docs/recovery.md) — reproduce a TaskManager restart and distinguish a restored job from a job that merely restarts.
 
 ## Roadmap
 

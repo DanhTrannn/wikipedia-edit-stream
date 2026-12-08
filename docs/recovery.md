@@ -2,7 +2,18 @@
 
 Regular `make submit TOPIC=name` leaves checkpointing off. `CHECKPOINT=1` opts into 5-second checkpoints, Flink's `EXACTLY_ONCE` checkpoint mode, local file checkpoint storage, and three fixed-delay restart attempts. Checkpoints restore Flink operator state and Kafka offsets; ClickHouse HTTP inserts are outside a coordinated transaction, so this is not an end-to-end exactly-once guarantee or high-availability setup.
 
-The controlled local TaskManager restart check has passed twice, including a final harness run. Recovery kept the same job ID, restored at or beyond the completed checkpoint, advanced the source attempt from `0` to `1`, changed TaskManager `StartedAt`, and observed exact present source `numRecordsOut=[0]` three times before publishing any new input. The finalized minute KPI was `3` with detail IDs `A`, `B`, `C`, and late `D`. The harness and run evidence stay local and ignored by Git; the integration check also compares a no-fault run with the restart run.
+## What the restart check proves
+
+The local integration check compares a run without a restart to a run that stops and starts only the TaskManager. Both runs finished with KPI `3` and detail IDs A/B/C/D, including late D. The harness and run evidence stay local; the manual procedure below does not need them.
+
+| Observation | What it establishes |
+| --- | --- |
+| A was already in ClickHouse, its minute was still open, and a file checkpoint triggered after that observation. | The test restarts with a known checkpoint after processing A, not an arbitrary saved checkpoint. |
+| TaskManager `StartedAt` changed, the job kept the same ID, and the source attempt advanced from `0` to `1`. Flink reported restoration from the observed checkpoint or a newer one. | The task restarted and restored the existing job, rather than starting a new job from the earliest offset. |
+| The new source attempt reported an actual `numRecordsOut` value of `0` three times before any new Kafka input. | In this fixture, Kafka input before the checkpoint was not replayed by the restored source. A missing metric is not evidence of zero output. |
+| Resending A raised `duplicate_events` to `1`; the finalized KPI and detail IDs matched the no-restart run. | The restored job remembered A's ID while still processing B and C. D was sent only after finalization, so it was stored in detail without revising the KPI. |
+
+The test does not cover JobManager loss, a full-stack restart, or a failure in the middle of a ClickHouse HTTP insert.
 
 ## Reproduce on a fresh clone
 

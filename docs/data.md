@@ -1,6 +1,8 @@
 # Event contract and stored data
 
-Supported sources are synthetic JSON and the bounded Wikimedia SSE producer. Both send the same target event contract to the Kafka topic consumed by the job; the live producer normalizes the source event and never forwards its raw payload. Do not send page titles, user identities, addresses, comments, or other unused fields.
+## Input contract
+
+Synthetic records and the bounded Wikimedia SSE producer use the same Kafka contract. The live producer takes `event_id` from `meta.id` and converts the source `timestamp` (Unix seconds) to UTC. It drops canary events and records outside scope; it does not invent IDs or forward the raw payload. Do not send page titles, user identities, addresses, comments, or other unused fields.
 
 ```json
 {"event_id":"A","event_time":"2020-01-02T10:00:05Z","wiki":"viwiki","namespace":0,"type":"edit"}
@@ -16,13 +18,35 @@ Each record must have exactly five fields:
 | `namespace` | Signed 32-bit integer, not a Boolean; only `0` is in scope. |
 | `type` | Non-blank string; only `edit` is in scope. |
 
-Malformed records, valid out-of-scope records, duplicates, and late arrivals are counted separately. The late-arrival counter applies to valid, in-scope, unique events that miss their window.
+## What Flink counts or drops
+
+Filtering is applied again in Flink so direct Kafka inputs follow the same rules. The counters below are Flink operator metrics, not ClickHouse tables or Grafana panels.
+
+| Flink metric | When it increases | Stored outcome |
+| --- | --- | --- |
+| `invalid_events` | A Kafka record fails JSON parsing or contract validation. | No detail or KPI contribution. |
+| `filtered_events` | A contract-valid record is outside `viwiki` article edits. | No detail or KPI contribution. |
+| `duplicate_events` | An eligible record repeats an `event_id` still present in deduplication state. | No new detail or KPI contribution. |
+| `late_events` | An eligible, unique edit reaches the KPI branch after its event-time window closed. | Detail is written; the finalized KPI does not change. |
+
+## ClickHouse outputs
 
 | ClickHouse table | Logical row and sorting key |
 | --- | --- |
 | `smoke.wiki_events` | One observed qualifying edit per `(wiki, event_time, event_id)`. Stores the five normalized fields. |
 | `smoke.wiki_metrics_1m` | One finalized count `edit_count` per `(wiki, window_start)`. The window start is UTC; the minute includes its start and excludes its end. |
 
-Both tables use `ReplacingMergeTree`. Grafana queries the metric table with `FINAL`; this is a read-time consolidation by sorting key, not a delivery guarantee. Do not derive the finalized count from the detail table. In the synthetic example, a late edit can be present in detail even though it was not included in the already closed minute.
+Both tables use `ReplacingMergeTree`. Flink deduplicates input by `event_id`; ClickHouse `FINAL` consolidates rows on read by the table's full sorting key. These are different checks. `FINAL` is neither a global uniqueness constraint on `event_id` nor a delivery guarantee. Grafana reads `wiki_metrics_1m FINAL`, not a fresh count of `wiki_events`.
 
-The live producer acknowledges matching records individually and exits nonzero for a `make live-smoke` run that receives no ACKed edits, with a retryable message. No edits during a bounded interval can simply mean the feed was sparse; it is not proof of an outage. A sparse interval may contain no finalized minutes. The producer does not guarantee resume or backfill after it stops or loses its connection.
+## Walk through one minute
+
+The [synthetic demo](../README.md#run-the-synthetic-demo) sends the records in the order below. Times are UTC on January 2, 2020. The target window includes `10:00:00` and excludes `10:01:00`.
+
+| Arrival | Event time | Why it matters |
+| --- | --- | --- |
+| A, B, C | `10:00:05`, `10:00:20`, `10:00:10` | C arrives after B but has an earlier timestamp. All three are distinct and count in the target minute. |
+| A again | `10:00:05` | The repeated ID does not add a second detail row or increase the count. |
+| W | `10:01:40` | Advances the watermark so the target minute can close. W is a valid detail event in the following minute, not part of the `10:00` count. |
+| D, sent after SQL returns `3` | `10:00:50` | Valid but too late for the target KPI. It remains queryable in detail. |
+
+After D, SQL returns detail IDs A/B/C/D for `10:00` but the KPI query and Grafana still return `3`. A missing KPI row means no finalized result is available for that minute, not that there were zero edits. The KPI measures qualifying edits observed by the pipeline, not every edit made on Wikipedia.

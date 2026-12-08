@@ -2,6 +2,18 @@
 
 Run commands from the repository root. You need Docker with Compose, GNU Make, and Python 3 on the host. The first build downloads the pinned images, Python dependencies, and plugins. You do not need Java or Maven on the host for the current PyFlink job.
 
+## Choose an isolated project
+
+Use a fresh Compose project for each repeatable demo and a different project for live data. Pick unused loopback ports if another project is running. Set these variables before starting services and keep them in the same shell for all commands in that run:
+
+```sh
+export COMPOSE_PROJECT_NAME=wiki-demo-local
+export FLINK_UI_PORT=18081
+export GRAFANA_UI_PORT=13000
+```
+
+These are example values. Use a new project name for a clean rerun: a new Kafka topic alone does not clear ClickHouse. To resume a previous demo, reuse its project name, ports, and credentials.
+
 ## Start the session and dashboard
 
 ```sh
@@ -20,7 +32,7 @@ export GRAFANA_ADMIN_PASSWORD="$(python3 -c 'import secrets; print(secrets.token
 make grafana-up
 ```
 
-Open `http://127.0.0.1:3000` (or set `GRAFANA_UI_PORT`). Sign in as `admin` with `GRAFANA_ADMIN_PASSWORD` and open **Vietnamese Wikipedia article edits**. The job submits separately and does not restart the cluster. Keep actual credentials out of Git.
+Open `http://127.0.0.1:3000` or use the port set in `GRAFANA_UI_PORT`. Sign in as `admin` with `GRAFANA_ADMIN_PASSWORD` and open **Vietnamese Wikipedia article edits**. The job submits separately and does not restart the cluster. Keep actual credentials out of Git.
 
 Use a distinct `COMPOSE_PROJECT_NAME` for the synthetic demo and live smoke so each has separate Kafka and ClickHouse volumes. Both flows must submit Flink and produce to the same Kafka topic. For live smoke, submit with `make submit TOPIC="$KAFKA_TOPIC"`, then run `make live-smoke` with that same `KAFKA_TOPIC` and an operator-monitored `WIKIMEDIA_CONTACT` (for example, `ops@example.org` for an operations mailbox you control). The corresponding User-Agent example is `wikipedia-edit-stream/1.0 (+https://github.com/DanhTrannn/wikipedia-edit-stream; ops@example.org)`; use a contact you monitor. The live target runs for 120 seconds and returns a retryable failure if it acknowledges no matching edits. Sparse feed activity may produce no closed minutes in that interval; this is not proof of an outage. The duration may exceed 120 seconds by up to one bounded 15-second socket read, plus bounded Kafka ACK wait. There is no resume or backfill guarantee after interruption.
 
@@ -36,4 +48,26 @@ FROM smoke.wiki_metrics_1m FINAL
 WHERE wiki = 'viwiki' AND window_start = '2020-01-02 10:00:00';
 ```
 
-The sample returns one point with count `3`; publishing the late event in the fixture does not change it. For ordinary development, keep the session running and submit only the updated job. If replacing a job, cancel it by its exact job ID before submitting again. A new topic avoids Kafka replay, but does not clear ClickHouse output; use a separate Compose project for a clean repeat of the same fixture. Keep existing data volumes. If an old ClickHouse volume lacks the current schema, apply the missing DDL in an authorized local session or use a separate project; Docker init scripts are not rerun automatically on existing volumes.
+The sample returns one point with count `3`; publishing the late event in the fixture does not change it. Use `smoke.wiki_events FINAL` to inspect event IDs and timestamps separately. The `event_time` in that table is the source timestamp, not the time the event reached ClickHouse.
+
+## Troubleshoot an empty dashboard
+
+| What you see | What to check next |
+| --- | --- |
+| The job is missing or not running. | Run `make ps` and `make jobs`. In the Flink UI, check TaskManager registration, free slots, and the job's exception view. A running container does not mean the job is running. |
+| The producer reports an ACK, but the detail row is absent. | Check that the job uses the producer's exact topic. Match the ACK's `event_id` in `smoke.wiki_events FINAL`; if it is still absent, inspect Flink errors and the ClickHouse writer. An ACK does not prove the sink wrote the row. |
+| Event details exist, but SQL shows no finalized row. | Check the target UTC minute and whether later eligible events moved the watermark. For the synthetic `10:00` minute, W must arrive before D. A quiet source can leave a minute open. |
+| SQL has a finalized row, but Grafana is blank. | Check the dashboard's absolute UTC range, then verify the provisioned ClickHouse datasource and its credentials in the same Compose project. Do not switch the dashboard to the detail table. |
+| The live smoke exits with no ACKs. | Check whether it reported a connection or publish error. No matching edits in a bounded run is also possible; retry a bounded run rather than treating an empty minute as zero or proof of an outage. |
+
+## Reuse or stop the environment
+
+For normal development, keep the Flink Session cluster running. Cancel only the old job by its exact ID before submitting an updated job. Keep existing data volumes and their credentials. If an old ClickHouse volume lacks the current schema, apply the missing DDL in an authorized local session or use a fresh project; init scripts do not rerun automatically on existing volumes.
+
+To stop the demo after setting `COMPOSE_PROJECT_NAME` explicitly, remove only that project's containers and keep its data volumes:
+
+```sh
+docker compose --project-name "${COMPOSE_PROJECT_NAME:?Set the demo project name}" --profile grafana down
+```
+
+Do not add `-v` unless you intend to erase that project's data.
