@@ -67,6 +67,18 @@ services:
         limits:
           memory: 2G
 
+  producer:
+    profiles: [producer]
+    build:
+      context: ./producer
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_TOPIC: ${KAFKA_TOPIC:-wiki-events}
+      WIKIMEDIA_CONTACT: ${WIKIMEDIA_CONTACT:-}
+
   clickhouse:
     image: clickhouse/clickhouse-server:24.8.14.39-alpine
     environment:

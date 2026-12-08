@@ -1,6 +1,6 @@
 # Event contract and stored data
 
-The current source is synthetic JSON sent to Kafka. It uses the target event contract, not raw Wikimedia payloads. Do not send page titles, user identities, addresses, comments, or other unused fields.
+Supported sources are synthetic JSON and the bounded Wikimedia SSE producer. Both send the same target event contract to the Kafka topic consumed by the job; the live producer normalizes the source event and never forwards its raw payload. Do not send page titles, user identities, addresses, comments, or other unused fields.
 
 ```json
 {"event_id":"A","event_time":"2020-01-02T10:00:05Z","wiki":"viwiki","namespace":0,"type":"edit"}
@@ -24,3 +24,5 @@ Malformed records, valid out-of-scope records, duplicates, and late arrivals are
 | `smoke.wiki_metrics_1m` | One finalized count `edit_count` per `(wiki, window_start)`. The window start is UTC; the minute includes its start and excludes its end. |
 
 Both tables use `ReplacingMergeTree`. Grafana queries the metric table with `FINAL`; this is a read-time consolidation by sorting key, not a delivery guarantee. Do not derive the finalized count from the detail table. In the synthetic example, a late edit can be present in detail even though it was not included in the already closed minute.
+
+The live producer acknowledges matching records individually and exits nonzero for a `make live-smoke` run that receives no ACKed edits, with a retryable message. No edits during a bounded interval can simply mean the feed was sparse; it is not proof of an outage. A sparse interval may contain no finalized minutes. The producer does not guarantee resume or backfill after it stops or loses its connection.

@@ -19,10 +19,10 @@ A local streaming pipeline that counts Vietnamese Wikipedia article edits per fi
 
 ## About the Project
 
-The project asks one question: how many qualifying edits were observed in each minute? It uses the timestamp in each event, not the time Kafka received it. The pipeline is implemented and has been verified with synthetic events. Live ingestion from Wikimedia EventStreams is not connected yet.
+The project asks one question: how many qualifying edits were observed in each minute? It uses the timestamp in each event, not the time Kafka received it. The local pipeline can use synthetic events or a bounded Wikimedia EventStreams producer.
 
 ```text
-Synthetic JSON → Kafka → PyFlink ┬→ ClickHouse: wiki_events
+Wikimedia SSE / synthetic JSON → Kafka → PyFlink ┬→ ClickHouse: wiki_events
                                  └→ ClickHouse: wiki_metrics_1m → Grafana
 ```
 
@@ -111,11 +111,26 @@ The detail table now contains `A`, `B`, `C`, and `D` for that minute. Grafana an
 
 Keep the Flink cluster running. Edit `pyflink-job/wiki_edits.py` and submit again without rebuilding the runtime image. Cancel the previous job by its exact ID before replacing it. A fresh submission reads from the earliest available offset for its topic; checkpoint recovery is not configured.
 
+### Bounded live smoke
+
+Start the stack and submit the Flink job with the same topic first. Set an operator-controlled contact value for Wikimedia's User-Agent, then run the producer for up to 120 seconds:
+
+```sh
+export WIKIMEDIA_CONTACT='operations@example.org'
+export KAFKA_TOPIC=wiki-live
+make live-smoke
+```
+
+The producer connects to Wikimedia's recent-change SSE endpoint over TLS, drops canary and non-article Vietnamese edits, and publishes only the five contract fields. It exits after 120 seconds and reports each matching event only after Kafka acknowledges delivery. `make live-smoke` returns nonzero with a retryable message if the window receives no ACKed edits; an idle feed window does not prove a source or pipeline failure. The wall-clock duration can exceed the configured value by up to one in-flight socket read (bounded to 15 seconds), plus any bounded ACK wait. A sparse feed may produce no finalized minutes during the run. The topic must already exist; use `make submit TOPIC="$KAFKA_TOPIC"` to create it and start Flink, and use that same topic value for both commands. Use an operator-managed contact address, not personal information. An operator monitoring this repository could use a User-Agent such as `wikipedia-edit-stream/1.0 (+https://github.com/DanhTrannn/wikipedia-edit-stream; ops@example.org)`; replace the contact with a monitored address.
+
+The M3 live smoke has been exercised with three normalized Wikimedia records through Kafka to ClickHouse; Grafana matched two finalized minutes with count `1` each. This is a bounded observation, not a resume or backfill guarantee. Synthetic and live demonstrations should use distinct `COMPOSE_PROJECT_NAME` values and volumes to keep their data separate.
+
 ## Project Structure
 
 | Path | Contents |
 | --- | --- |
-| `compose.yaml`, `Makefile` | Local services, startup commands, and PyFlink submission. |
+| `compose.yaml`, `Makefile` | Local services, startup commands, PyFlink submission, and bounded live smoke. |
+| `producer/` | Bounded Wikimedia SSE to Kafka producer. |
 | `pyflink-job/` | Current Python job and Flink runtime image. |
 | `clickhouse/` | Table initialization, users, and grants. |
 | `grafana/` | Datasource and dashboard provisioning. |
@@ -132,5 +147,5 @@ Keep the Flink cluster running. Edit `pyflink-job/wiki_edits.py` and submit agai
 
 - [x] Run the local Kafka → PyFlink → ClickHouse pipeline and verify deduplication and late arrivals with synthetic events.
 - [x] Provision a Grafana dashboard and compare its finalized count with ClickHouse SQL.
-- [ ] Add a producer that reads Wikimedia EventStreams and publishes only the normalized fields to Kafka.
+- [x] Add a producer that reads Wikimedia EventStreams and publishes only the normalized fields to Kafka.
 - [ ] Optional: verify Flink checkpoint recovery in a controlled restart test.

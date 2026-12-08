@@ -20,14 +20,15 @@ endif
 
 PYFLINK_JOB := /opt/flink/local-job/wiki_edits.py
 
-.PHONY: help up ps submit jobs grafana-up
+.PHONY: help up ps submit jobs grafana-up live-smoke
 
 help:
 	@printf '%s\n' 'make up                 Start the local stack and wait for readiness' \
 	  'make ps                 Show stack services' \
 	  'make submit TOPIC=name  Submit the detached PyFlink M1 job' \
 	  'make jobs               Show Flink jobs' \
-	  'make grafana-up         Provision the reader and start Grafana after make up'
+	  'make grafana-up         Provision the reader and start Grafana after make up' \
+	  'make live-smoke         Read Wikimedia for 120s and publish acknowledged viwiki edits'
 
 up:
 	if [ -n "$${CLICKHOUSE_PASSWORD:-}" ]; then
@@ -61,6 +62,10 @@ grafana-up:
 	[ "$${#GRAFANA_CLICKHOUSE_PASSWORD}" -eq 64 ] || { echo 'GRAFANA_CLICKHOUSE_PASSWORD must be 64 lowercase hex characters' >&2; exit 2; }
 	docker compose exec -T -e GRAFANA_CLICKHOUSE_PASSWORD clickhouse sh /docker-entrypoint-initdb.d/004-m2-grafana.sh
 	docker compose --profile grafana up -d --no-deps --build --wait grafana
+
+live-smoke:
+	@: "$${WIKIMEDIA_CONTACT:?Set WIKIMEDIA_CONTACT to an operator-configured contact}"
+	docker compose --profile producer run --rm --build producer --duration 120 --require-ack
 
 submit:
 	case "$$TOPIC" in \
