@@ -4,9 +4,12 @@
 import argparse
 import base64
 from datetime import datetime, timedelta, timezone
+from http.client import IncompleteRead
 import json
 import os
 import re
+import time
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -22,6 +25,7 @@ from pyflink.datastream.data_stream import DataStreamSink
 from pyflink.datastream.functions import (
     AggregateFunction,
     KeyedProcessFunction,
+    MapFunction,
     ProcessFunction,
     ProcessWindowFunction,
 )
@@ -35,8 +39,13 @@ FIELDS = {"event_id", "event_time", "wiki", "namespace", "type"}
 TABLES = {"wiki_events", "wiki_metrics_1m"}
 EVENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 EVENT_TIME = re.compile(
-    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\Z"
+    r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)",
+    re.ASCII,
 )
+# Allow small clock differences within the 30-second watermark delay.
+MAX_FUTURE_SKEW_MS = 5_000
+INSERT_RETRY_DELAYS = (1, 2, 4, 4, 4, 4, 4)
+RETRYABLE_HTTP_STATUS = {408, 429, 502, 503, 504}
 LATE = OutputTag("late-events", Types.PICKLED_BYTE_ARRAY())
 
 
@@ -62,11 +71,16 @@ def parse_event(raw):
         wiki, namespace, event_type = event["wiki"], event["namespace"], event["type"]
         if not isinstance(event_id, str) or not EVENT_ID.fullmatch(event_id):
             raise ValueError("invalid event ID")
-        if not isinstance(event_time, str) or not EVENT_TIME.fullmatch(event_time):
+        if not isinstance(event_time, str):
             raise ValueError("invalid event time")
-        parsed_time = datetime.fromisoformat(event_time.replace("Z", "+00:00"))
-        if parsed_time.tzinfo is None:
-            raise ValueError("event time must include a timezone")
+        timestamp = EVENT_TIME.fullmatch(event_time)
+        if not timestamp:
+            raise ValueError("invalid event time")
+        seconds, fraction, offset = timestamp.groups()
+        # Python 3.10 needs exactly three or six fractional digits.
+        milliseconds = (fraction or "")[:3].ljust(3, "0")
+        offset = "+00:00" if offset == "Z" else offset
+        utc_time = datetime.fromisoformat(f"{seconds}.{milliseconds}{offset}").astimezone(timezone.utc)
         if not isinstance(wiki, str) or not wiki.strip():
             raise ValueError("invalid wiki")
         if isinstance(namespace, bool) or not isinstance(namespace, int):
@@ -75,14 +89,10 @@ def parse_event(raw):
             raise ValueError("namespace is out of range")
         if not isinstance(event_type, str) or not event_type.strip():
             raise ValueError("invalid event type")
-        utc_time = parsed_time.astimezone(timezone.utc)
         event_ms = (utc_time - datetime(1970, 1, 1, tzinfo=timezone.utc)) // timedelta(milliseconds=1)
-        utc_ms = datetime.fromtimestamp(event_ms // 1000, timezone.utc).replace(
-            microsecond=(event_ms % 1000) * 1000
-        )
         return {
             "event_id": event_id,
-            "event_time": utc_ms.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+            "event_time": utc_time.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
             "event_time_ms": event_ms,
             "wiki": wiki,
             "namespace": namespace,
@@ -106,13 +116,17 @@ class ParseEvents(ProcessFunction):
 
 class ScopeFilter(ProcessFunction):
     def open(self, runtime_context):
-        self.filtered = runtime_context.get_metrics_group().counter("filtered_events")
+        metrics = runtime_context.get_metrics_group()
+        self.filtered = metrics.counter("filtered_events")
+        self.future = metrics.counter("future_events")
 
     def process_element(self, event, _context):
-        if event["wiki"] == "viwiki" and event["namespace"] == 0 and event["type"] == "edit":
-            yield event
-        else:
+        if event["wiki"] != "viwiki" or event["namespace"] != 0 or event["type"] != "edit":
             self.filtered.inc()
+        elif event["event_time_ms"] > time.time_ns() // 1_000_000 + MAX_FUTURE_SKEW_MS:
+            self.future.inc()
+        else:
+            yield event
 
 
 class Deduplicate(KeyedProcessFunction):
@@ -175,86 +189,101 @@ class CountLate(ProcessFunction):
         yield event
 
 
-def clickhouse_insert(table, row):
-    if table not in TABLES:
-        raise ValueError("unknown ClickHouse table")
-    base_url = os.environ["CLICKHOUSE_URL"].rstrip("/")
-    user = os.environ["CLICKHOUSE_USER"]
-    with open("/run/secrets/pyflink_clickhouse_password", encoding="utf-8") as password_file:
-        password = password_file.read().strip()
-    query = f"INSERT INTO smoke.{table} FORMAT JSONEachRow"
-    payload = (json.dumps(row, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
-    credentials = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
-    request = Request(
-        f"{base_url}/?{urlencode({'query': query})}",
-        data=payload,
-        headers={"Authorization": f"Basic {credentials}", "Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urlopen(request, timeout=5) as response:
-            if response.status < 200 or response.status >= 300:
-                raise RuntimeError("ClickHouse insert failed")
-    except Exception:
-        raise RuntimeError("ClickHouse insert failed") from None
+class WriteRows(MapFunction):
+    def __init__(self, table, database="smoke"):
+        if table not in TABLES:
+            raise ValueError("unknown ClickHouse table")
+        self.table = table
+        self.database = database
 
+    def open(self, runtime_context):
+        base_url = os.environ["CLICKHOUSE_URL"].rstrip("/")
+        user = os.environ["CLICKHOUSE_USER"]
+        with open("/run/secrets/pyflink_clickhouse_password", encoding="utf-8") as password_file:
+            password = password_file.read().strip()
+        credentials = base64.b64encode(f"{user}:{password}".encode()).decode("ascii")
+        self.headers = {"Authorization": f"Basic {credentials}", "Content-Type": "application/json"}
+        self.url = f"{base_url}/?" + urlencode({
+            "query": f"INSERT INTO {self.database}.{self.table} FORMAT JSONEachRow",
+            "wait_end_of_query": 1,
+        })
+        self.retries = runtime_context.get_metrics_group().counter("clickhouse_retries")
 
-class WriteDetail:
-    def __call__(self, event):
-        clickhouse_insert(
-            "wiki_events",
-            {key: event[key] for key in ("event_id", "event_time", "wiki", "namespace", "type")},
-        )
-        return event
-
-
-class WriteMetric:
-    def __call__(self, metric):
-        clickhouse_insert("wiki_metrics_1m", metric)
-        return metric
+    def map(self, value):
+        row = {key: value[key] for key in FIELDS} if self.table == "wiki_events" else value
+        payload = (json.dumps(row, separators=(",", ":"), ensure_ascii=False) + "\n").encode()
+        request = Request(self.url, data=payload, headers=self.headers, method="POST")
+        for delay in (*INSERT_RETRY_DELAYS, None):
+            try:
+                with urlopen(request, timeout=5) as response:
+                    response.read()
+                return value
+            except HTTPError as error:
+                code = error.headers.get("X-ClickHouse-Exception-Code", "")
+                diagnostic = f"HTTP {error.code}"
+                if code.isascii() and code.isdecimal():
+                    diagnostic += f", ClickHouse code {code}"
+                error.close()
+                if error.code not in RETRYABLE_HTTP_STATUS:
+                    raise RuntimeError(f"ClickHouse {self.table} insert rejected ({diagnostic})") from None
+            except (URLError, ConnectionError, TimeoutError, IncompleteRead) as error:
+                diagnostic = type(error).__name__
+            if delay is None:
+                raise RuntimeError(f"ClickHouse {self.table} insert retries exhausted ({diagnostic})")
+            self.retries.inc()
+            time.sleep(delay)
 
 
 def add_discarding_sink(stream, name):
     jvm = get_gateway().jvm
     sink = jvm.org.apache.flink.streaming.api.functions.sink.DiscardingSink()
-    return DataStreamSink(stream._j_data_stream.addSink(sink)).name(name)
+    return DataStreamSink(stream._j_data_stream.addSink(sink)).name(name).uid(name)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--topic", required=True)
-    parser.add_argument("--checkpoint", action="store_true")
+    parser.add_argument("--checkpoint", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--replay-database")
     args = parser.parse_args()
     topic = args.topic
+    replay = args.replay_database
+    if replay is not None and not re.fullmatch(r"replay_[a-z0-9_]{1,48}", replay):
+        parser.error("replay database must be named replay_<lowercase letters, digits, or underscores>")
+    database = replay or "smoke"
+    job_name = f"wikipedia-edit-stream-m1-{topic}" if replay is None else f"wikipedia-edit-replay:{database}:{topic}"
     source = (
         KafkaSource.builder()
         .set_bootstrap_servers(os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092"))
         .set_topics(topic)
-        .set_group_id(f"wikipedia-edit-stream-m1-{topic}")
+        .set_group_id(job_name)
         .set_starting_offsets(KafkaOffsetsInitializer.earliest())
         .set_value_only_deserializer(SimpleStringSchema())
-        .build()
     )
+    if replay is not None:
+        source.set_bounded(KafkaOffsetsInitializer.latest())
     env = StreamExecutionEnvironment.get_execution_environment()
-    if args.checkpoint:
+    if args.checkpoint and replay is None:
         env.enable_checkpointing(5000)
         checkpoint_config = env.get_checkpoint_config()
         checkpoint_config.set_checkpointing_mode(CheckpointingMode.EXACTLY_ONCE)
         checkpoint_config.set_checkpoint_storage_dir("file:///opt/flink/checkpoints")
         env.set_restart_strategy(RestartStrategies.fixed_delay_restart(3, 5000))
-    raw = env.from_source(source, WatermarkStrategy.no_watermarks(), "kafka-events")
-    parsed = raw.process(ParseEvents()).name("parse-events")
-    matching = parsed.process(ScopeFilter()).name("scope-filter")
+    source_uid = f"kafka-events:{topic}" if replay is None else f"kafka-events:{database}:{topic}"
+    raw = env.from_source(source.build(), WatermarkStrategy.no_watermarks(), "kafka-events").uid(source_uid)
+    parsed = raw.process(ParseEvents()).name("parse-events").uid("parse-events")
+    matching = parsed.process(ScopeFilter()).name("scope-filter").uid("scope-filter")
     unique = matching.key_by(lambda event: event["event_id"], Types.STRING()).process(
         Deduplicate()
-    ).name("deduplicate-events")
+    ).name("deduplicate-events").uid("deduplicate-events")
     timed = unique.assign_timestamps_and_watermarks(
         WatermarkStrategy.for_bounded_out_of_orderness(Duration.of_seconds(30)).with_timestamp_assigner(
             EventTimestampAssigner()
         )
-    )
+    ).uid("assign-event-time")
 
-    detail_rows = timed.map(WriteDetail(), Types.PICKLED_BYTE_ARRAY()).name("write-wiki-events")
+    detail_rows = timed.map(WriteRows("wiki_events", database), Types.PICKLED_BYTE_ARRAY())
+    detail_rows.name("write-wiki-events").uid("write-wiki-events")
     add_discarding_sink(detail_rows, "clickhouse-wiki-events").set_parallelism(1)
 
     windows = (
@@ -263,13 +292,14 @@ def main():
         .allowed_lateness(0)
         .side_output_late_data(LATE)
     )
-    metrics = windows.aggregate(CountEdits(), AttachWindow()).name("finalized-minute-kpi")
-    metric_rows = metrics.map(WriteMetric(), Types.PICKLED_BYTE_ARRAY()).name("write-wiki-metrics")
+    metrics = windows.aggregate(CountEdits(), AttachWindow()).name("finalized-minute-kpi").uid("finalized-minute-kpi")
+    metric_rows = metrics.map(WriteRows("wiki_metrics_1m", database), Types.PICKLED_BYTE_ARRAY())
+    metric_rows.name("write-wiki-metrics").uid("write-wiki-metrics")
     add_discarding_sink(metric_rows, "clickhouse-wiki-metrics").set_parallelism(1)
 
-    late_events = metrics.get_side_output(LATE).process(CountLate()).name("late-event-counter")
+    late_events = metrics.get_side_output(LATE).process(CountLate()).name("late-event-counter").uid("late-event-counter")
     add_discarding_sink(late_events, "discard-counted-late-events")
-    env.execute(f"wikipedia-edit-stream-m1-{topic}")
+    env.execute(job_name)
 
 
 if __name__ == "__main__":

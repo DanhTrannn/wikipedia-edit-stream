@@ -5,8 +5,14 @@ SHELL := /bin/sh
 
 override TOPIC := $(value TOPIC)
 override CHECKPOINT := $(value CHECKPOINT)
+override SAVEPOINT := $(value SAVEPOINT)
+override JOB_ID := $(value JOB_ID)
+override REPLAY_DB := $(value REPLAY_DB)
 export TOPIC
 export CHECKPOINT
+export SAVEPOINT
+export JOB_ID
+export REPLAY_DB
 
 ifneq ($(strip $(CLICKHOUSE_PASSWORD)),)
 export CLICKHOUSE_PASSWORD
@@ -22,12 +28,16 @@ endif
 
 PYFLINK_JOB := /opt/flink/local-job/wiki_edits.py
 
-.PHONY: help up ps submit jobs grafana-up live-smoke
+.PHONY: help up ps submit jobs grafana-up live-smoke savepoint-stop
 
 help:
 	@printf '%s\n' 'make up                 Start the local stack and wait for readiness' \
 	  'make ps                 Show stack services' \
-	  'make submit TOPIC=name [CHECKPOINT=1]  Submit the detached PyFlink job' \
+	  'make submit TOPIC=name [CHECKPOINT=0]  Submit PyFlink with checkpoints enabled by default' \
+	  'make savepoint-stop JOB_ID=id  Stop the job without draining open windows' \
+	  'make submit TOPIC=name SAVEPOINT=path  Restore with the original Kafka topic' \
+	  'make submit TOPIC=name REPLAY_DB=replay_name  Read retained Kafka offsets into a fresh replay database' \
+	  'python3 clickhouse/replay.py --help  Prepare, compare, and explicitly publish replayed KPIs' \
 	  'make jobs               Show Flink jobs' \
 	  'make grafana-up         Provision the reader and start Grafana after make up' \
 	  'make live-smoke         Read Wikimedia for 120s and publish acknowledged viwiki edits'
@@ -57,6 +67,13 @@ ps:
 jobs:
 	docker compose exec -T jobmanager flink list
 
+savepoint-stop:
+	case "$$JOB_ID" in
+	  ''|*[!0-9a-f]*) echo 'JOB_ID must be a Flink job ID' >&2; exit 2 ;;
+	esac
+	[ "$${#JOB_ID}" -eq 32 ] || { echo 'JOB_ID must be a Flink job ID' >&2; exit 2; }
+	docker compose exec -T jobmanager flink stop --savepointPath file:///opt/flink/checkpoints "$$JOB_ID"
+
 grafana-up:
 	@: "$${GRAFANA_CLICKHOUSE_PASSWORD:?Export GRAFANA_CLICKHOUSE_PASSWORD}"
 	: "$${GRAFANA_ADMIN_PASSWORD:?Export GRAFANA_ADMIN_PASSWORD}"
@@ -75,13 +92,22 @@ submit:
 	esac
 	[ "$${#TOPIC}" -le 249 ] || { echo 'TOPIC exceeds Kafka’s 249-character limit' >&2; exit 2; }
 	case "$${CHECKPOINT:-}" in \
-	  '') checkpoint_arg= ;; \
-	  1) checkpoint_arg=--checkpoint ;; \
-	  *) echo 'CHECKPOINT must be empty or 1' >&2; exit 2 ;; \
+	  ''|1) checkpoint_arg=--checkpoint ;; \
+	  0) checkpoint_arg=--no-checkpoint ;; \
+	  *) echo 'CHECKPOINT must be empty, 0, or 1' >&2; exit 2 ;; \
 	esac
 	for service in kafka jobmanager taskmanager clickhouse; do \
 	  container=$$(docker compose ps --status running -q "$$service"); \
 	  [ -n "$$container" ] || { echo "Stack is not ready ($$service); run make up first" >&2; exit 2; }; \
 	done
-	docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$TOPIC" --partitions 1 --replication-factor 1
-	docker compose exec -T jobmanager flink run -d -py $(PYFLINK_JOB) --topic "$$TOPIC" $$checkpoint_arg
+	if [ -n "$$REPLAY_DB" ]; then
+	  [ -z "$$SAVEPOINT" ] || { echo 'A replay starts from Kafka offsets and cannot restore a savepoint' >&2; exit 2; }
+	  docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --describe --topic "$$TOPIC"
+	  python3 clickhouse/replay.py prepare "$$REPLAY_DB"
+	  docker compose exec -T jobmanager flink run -d -py $(PYFLINK_JOB) --topic "$$TOPIC" --replay-database "$$REPLAY_DB"
+	else
+	  set --
+	  if [ -n "$$SAVEPOINT" ]; then set -- -s "$$SAVEPOINT"; fi
+	  docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$TOPIC" --partitions 1 --replication-factor 1
+	  docker compose exec -T jobmanager flink run -d "$$@" -py $(PYFLINK_JOB) --topic "$$TOPIC" $$checkpoint_arg
+	fi
