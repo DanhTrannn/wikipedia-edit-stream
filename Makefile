@@ -27,7 +27,7 @@ PYFLINK_JOB := /opt/flink/local-job/wiki_edits.py
 help:
 	@printf '%s\n' 'make up                 Start the local stack and wait for readiness' \
 	  'make ps                 Show stack services' \
-	  'make submit TOPIC=name [CHECKPOINT=1]  Submit the detached PyFlink job' \
+	  'make submit TOPIC=name [CHECKPOINT=0]  Submit PyFlink with checkpoints enabled by default' \
 	  'make jobs               Show Flink jobs' \
 	  'make grafana-up         Provision the reader and start Grafana after make up' \
 	  'make live-smoke         Read Wikimedia for 120s and publish acknowledged viwiki edits'
@@ -75,9 +75,9 @@ submit:
 	esac
 	[ "$${#TOPIC}" -le 249 ] || { echo 'TOPIC exceeds Kafka’s 249-character limit' >&2; exit 2; }
 	case "$${CHECKPOINT:-}" in \
-	  '') checkpoint_arg= ;; \
-	  1) checkpoint_arg=--checkpoint ;; \
-	  *) echo 'CHECKPOINT must be empty or 1' >&2; exit 2 ;; \
+	  ''|1) checkpoint_arg=--checkpoint ;; \
+	  0) checkpoint_arg=--no-checkpoint ;; \
+	  *) echo 'CHECKPOINT must be empty, 0, or 1' >&2; exit 2 ;; \
 	esac
 	for service in kafka jobmanager taskmanager clickhouse; do \
 	  container=$$(docker compose ps --status running -q "$$service"); \

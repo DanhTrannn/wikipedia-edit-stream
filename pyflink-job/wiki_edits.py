@@ -4,10 +4,12 @@
 import argparse
 import base64
 from datetime import datetime, timedelta, timezone
+from http.client import IncompleteRead
 import json
 import os
 import re
 import time
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -23,6 +25,7 @@ from pyflink.datastream.data_stream import DataStreamSink
 from pyflink.datastream.functions import (
     AggregateFunction,
     KeyedProcessFunction,
+    MapFunction,
     ProcessFunction,
     ProcessWindowFunction,
 )
@@ -41,6 +44,8 @@ EVENT_TIME = re.compile(
 )
 # Allow small clock differences within the 30-second watermark delay.
 MAX_FUTURE_SKEW_MS = 5_000
+INSERT_RETRY_DELAYS = (1, 2, 4, 4, 4, 4, 4)
+RETRYABLE_HTTP_STATUS = {408, 429, 502, 503, 504}
 LATE = OutputTag("late-events", Types.PICKLED_BYTE_ARRAY())
 
 
@@ -184,43 +189,48 @@ class CountLate(ProcessFunction):
         yield event
 
 
-def clickhouse_insert(table, row):
-    if table not in TABLES:
-        raise ValueError("unknown ClickHouse table")
-    base_url = os.environ["CLICKHOUSE_URL"].rstrip("/")
-    user = os.environ["CLICKHOUSE_USER"]
-    with open("/run/secrets/pyflink_clickhouse_password", encoding="utf-8") as password_file:
-        password = password_file.read().strip()
-    query = f"INSERT INTO smoke.{table} FORMAT JSONEachRow"
-    payload = (json.dumps(row, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
-    credentials = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
-    request = Request(
-        f"{base_url}/?{urlencode({'query': query})}",
-        data=payload,
-        headers={"Authorization": f"Basic {credentials}", "Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urlopen(request, timeout=5) as response:
-            if response.status < 200 or response.status >= 300:
-                raise RuntimeError("ClickHouse insert failed")
-    except Exception:
-        raise RuntimeError("ClickHouse insert failed") from None
+class WriteRows(MapFunction):
+    def __init__(self, table):
+        if table not in TABLES:
+            raise ValueError("unknown ClickHouse table")
+        self.table = table
 
+    def open(self, runtime_context):
+        base_url = os.environ["CLICKHOUSE_URL"].rstrip("/")
+        user = os.environ["CLICKHOUSE_USER"]
+        with open("/run/secrets/pyflink_clickhouse_password", encoding="utf-8") as password_file:
+            password = password_file.read().strip()
+        credentials = base64.b64encode(f"{user}:{password}".encode()).decode("ascii")
+        self.headers = {"Authorization": f"Basic {credentials}", "Content-Type": "application/json"}
+        self.url = f"{base_url}/?" + urlencode({
+            "query": f"INSERT INTO smoke.{self.table} FORMAT JSONEachRow",
+            "wait_end_of_query": 1,
+        })
+        self.retries = runtime_context.get_metrics_group().counter("clickhouse_retries")
 
-class WriteDetail:
-    def __call__(self, event):
-        clickhouse_insert(
-            "wiki_events",
-            {key: event[key] for key in ("event_id", "event_time", "wiki", "namespace", "type")},
-        )
-        return event
-
-
-class WriteMetric:
-    def __call__(self, metric):
-        clickhouse_insert("wiki_metrics_1m", metric)
-        return metric
+    def map(self, value):
+        row = {key: value[key] for key in FIELDS} if self.table == "wiki_events" else value
+        payload = (json.dumps(row, separators=(",", ":"), ensure_ascii=False) + "\n").encode()
+        request = Request(self.url, data=payload, headers=self.headers, method="POST")
+        for delay in (*INSERT_RETRY_DELAYS, None):
+            try:
+                with urlopen(request, timeout=5) as response:
+                    response.read()
+                return value
+            except HTTPError as error:
+                code = error.headers.get("X-ClickHouse-Exception-Code", "")
+                diagnostic = f"HTTP {error.code}"
+                if code.isascii() and code.isdecimal():
+                    diagnostic += f", ClickHouse code {code}"
+                error.close()
+                if error.code not in RETRYABLE_HTTP_STATUS:
+                    raise RuntimeError(f"ClickHouse {self.table} insert rejected ({diagnostic})") from None
+            except (URLError, ConnectionError, TimeoutError, IncompleteRead) as error:
+                diagnostic = type(error).__name__
+            if delay is None:
+                raise RuntimeError(f"ClickHouse {self.table} insert retries exhausted ({diagnostic})")
+            self.retries.inc()
+            time.sleep(delay)
 
 
 def add_discarding_sink(stream, name):
@@ -232,7 +242,7 @@ def add_discarding_sink(stream, name):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--topic", required=True)
-    parser.add_argument("--checkpoint", action="store_true")
+    parser.add_argument("--checkpoint", action=argparse.BooleanOptionalAction, default=True)
     args = parser.parse_args()
     topic = args.topic
     source = (
@@ -263,7 +273,7 @@ def main():
         )
     )
 
-    detail_rows = timed.map(WriteDetail(), Types.PICKLED_BYTE_ARRAY()).name("write-wiki-events")
+    detail_rows = timed.map(WriteRows("wiki_events"), Types.PICKLED_BYTE_ARRAY()).name("write-wiki-events")
     add_discarding_sink(detail_rows, "clickhouse-wiki-events").set_parallelism(1)
 
     windows = (
@@ -273,7 +283,7 @@ def main():
         .side_output_late_data(LATE)
     )
     metrics = windows.aggregate(CountEdits(), AttachWindow()).name("finalized-minute-kpi")
-    metric_rows = metrics.map(WriteMetric(), Types.PICKLED_BYTE_ARRAY()).name("write-wiki-metrics")
+    metric_rows = metrics.map(WriteRows("wiki_metrics_1m"), Types.PICKLED_BYTE_ARRAY()).name("write-wiki-metrics")
     add_discarding_sink(metric_rows, "clickhouse-wiki-metrics").set_parallelism(1)
 
     late_events = metrics.get_side_output(LATE).process(CountLate()).name("late-event-counter")
