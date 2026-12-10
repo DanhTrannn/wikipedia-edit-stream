@@ -82,6 +82,15 @@ services:
       KAFKA_TOPIC: ${KAFKA_TOPIC:-wiki-events}
       WIKIMEDIA_CONTACT: ${WIKIMEDIA_CONTACT:-}
 
+  producer-service:
+    extends:
+      service: producer
+    profiles: [producer-service]
+    command: ["--cursor-file", "/var/lib/wiki-producer/cursor.json"]
+    stop_grace_period: 30s
+    volumes:
+      - producer-cursor:/var/lib/wiki-producer
+
   clickhouse:
     image: clickhouse/clickhouse-server:24.8.14.39-alpine
     environment:
@@ -116,6 +125,7 @@ volumes:
   kafka-data:
   clickhouse-data:
   flink-checkpoints:
+  producer-cursor:
 
 secrets:
   pyflink_clickhouse_password:
