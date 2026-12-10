@@ -10,6 +10,132 @@
   },
   "panels": [
     {
+      "id": 2,
+      "type": "stat",
+      "title": "Total finalized edits",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-kpi"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No finalized data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-kpi"
+          },
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 0,
+          "rawSql": "SELECT sum(edit_count) AS total_edits FROM smoke.wiki_metrics_1m FINAL WHERE wiki = 'viwiki' AND $__timeFilter_ms(window_start) HAVING count() > 0"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "total_edits"
+        },
+        "graphMode": "none",
+        "colorMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "id": 3,
+      "type": "table",
+      "title": "Peak minute in range",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-kpi"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 8,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No finalized data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-kpi"
+          },
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 0,
+          "rawSql": "SELECT formatDateTime(window_start, '%H:%i UTC · %Y-%m-%d') AS minute_utc, edit_count FROM smoke.wiki_metrics_1m FINAL WHERE wiki = 'viwiki' AND $__timeFilter_ms(window_start) ORDER BY edit_count DESC, window_start DESC LIMIT 1"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Latest finalized minute in range",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse-kpi"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 16,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No finalized data"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse-kpi"
+          },
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 0,
+          "rawSql": "SELECT formatDateTime(max(window_start), '%H:%i UTC · %Y-%m-%d') AS latest_minute FROM smoke.wiki_metrics_1m FINAL WHERE wiki = 'viwiki' AND $__timeFilter_ms(window_start) HAVING count() > 0"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "latest_minute"
+        },
+        "graphMode": "none",
+        "colorMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
       "id": 1,
       "type": "timeseries",
       "title": "Finalized edits per minute",
@@ -17,11 +143,19 @@
         "type": "grafana-clickhouse-datasource",
         "uid": "clickhouse-kpi"
       },
-      "gridPos": {"h": 12, "w": 24, "x": 0, "y": 0},
+      "gridPos": {
+        "h": 12,
+        "w": 24,
+        "x": 0,
+        "y": 5
+      },
       "fieldConfig": {
         "defaults": {
           "decimals": 0,
-          "custom": {"spanNulls": false, "showPoints": "always"}
+          "custom": {
+            "spanNulls": false,
+            "showPoints": "always"
+          }
         },
         "overrides": []
       },

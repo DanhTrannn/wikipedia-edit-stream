@@ -28,10 +28,12 @@ endif
 
 PYFLINK_JOB := /opt/flink/local-job/wiki_edits.py
 
-.PHONY: help up ps submit jobs grafana-up live-smoke savepoint-stop
+.PHONY: help up ps submit jobs grafana-up live-smoke savepoint-stop demo demo-recovery
 
 help:
-	@printf '%s\n' 'make up                 Start the local stack and wait for readiness' \
+	@printf '%s\n' 'make demo               Run the isolated synthetic demo and check Grafana against SQL' \
+	  'make demo-recovery      Run the demo with a verified TaskManager checkpoint restore' \
+	  'make up                 Start the local stack and wait for readiness' \
 	  'make ps                 Show stack services' \
 	  'make submit TOPIC=name [CHECKPOINT=0]  Submit PyFlink with checkpoints enabled by default' \
 	  'make savepoint-stop JOB_ID=id  Stop the job without draining open windows' \
@@ -41,6 +43,12 @@ help:
 	  'make jobs               Show Flink jobs' \
 	  'make grafana-up         Provision the reader and start Grafana after make up' \
 	  'make live-smoke         Read Wikimedia for 120s and publish acknowledged viwiki edits'
+
+demo:
+	python3 scripts/demo.py
+
+demo-recovery:
+	python3 scripts/demo.py --recovery
 
 up:
 	if [ -n "$${CLICKHOUSE_PASSWORD:-}" ]; then
