@@ -7,10 +7,12 @@ override TOPIC := $(value TOPIC)
 override CHECKPOINT := $(value CHECKPOINT)
 override SAVEPOINT := $(value SAVEPOINT)
 override JOB_ID := $(value JOB_ID)
+override REPLAY_DB := $(value REPLAY_DB)
 export TOPIC
 export CHECKPOINT
 export SAVEPOINT
 export JOB_ID
+export REPLAY_DB
 
 ifneq ($(strip $(CLICKHOUSE_PASSWORD)),)
 export CLICKHOUSE_PASSWORD
@@ -34,6 +36,8 @@ help:
 	  'make submit TOPIC=name [CHECKPOINT=0]  Submit PyFlink with checkpoints enabled by default' \
 	  'make savepoint-stop JOB_ID=id  Stop the job without draining open windows' \
 	  'make submit TOPIC=name SAVEPOINT=path  Restore with the original Kafka topic' \
+	  'make submit TOPIC=name REPLAY_DB=replay_name  Read retained Kafka offsets into a fresh replay database' \
+	  'python3 clickhouse/replay.py --help  Prepare, compare, and explicitly publish replayed KPIs' \
 	  'make jobs               Show Flink jobs' \
 	  'make grafana-up         Provision the reader and start Grafana after make up' \
 	  'make live-smoke         Read Wikimedia for 120s and publish acknowledged viwiki edits'
@@ -96,7 +100,14 @@ submit:
 	  container=$$(docker compose ps --status running -q "$$service"); \
 	  [ -n "$$container" ] || { echo "Stack is not ready ($$service); run make up first" >&2; exit 2; }; \
 	done
-	set --
-	if [ -n "$$SAVEPOINT" ]; then set -- -s "$$SAVEPOINT"; fi
-	docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$TOPIC" --partitions 1 --replication-factor 1
-	docker compose exec -T jobmanager flink run -d "$$@" -py $(PYFLINK_JOB) --topic "$$TOPIC" $$checkpoint_arg
+	if [ -n "$$REPLAY_DB" ]; then
+	  [ -z "$$SAVEPOINT" ] || { echo 'A replay starts from Kafka offsets and cannot restore a savepoint' >&2; exit 2; }
+	  docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --describe --topic "$$TOPIC"
+	  python3 clickhouse/replay.py prepare "$$REPLAY_DB"
+	  docker compose exec -T jobmanager flink run -d -py $(PYFLINK_JOB) --topic "$$TOPIC" --replay-database "$$REPLAY_DB"
+	else
+	  set --
+	  if [ -n "$$SAVEPOINT" ]; then set -- -s "$$SAVEPOINT"; fi
+	  docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$TOPIC" --partitions 1 --replication-factor 1
+	  docker compose exec -T jobmanager flink run -d "$$@" -py $(PYFLINK_JOB) --topic "$$TOPIC" $$checkpoint_arg
+	fi

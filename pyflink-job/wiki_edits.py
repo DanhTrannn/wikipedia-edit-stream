@@ -190,10 +190,11 @@ class CountLate(ProcessFunction):
 
 
 class WriteRows(MapFunction):
-    def __init__(self, table):
+    def __init__(self, table, database="smoke"):
         if table not in TABLES:
             raise ValueError("unknown ClickHouse table")
         self.table = table
+        self.database = database
 
     def open(self, runtime_context):
         base_url = os.environ["CLICKHOUSE_URL"].rstrip("/")
@@ -203,7 +204,7 @@ class WriteRows(MapFunction):
         credentials = base64.b64encode(f"{user}:{password}".encode()).decode("ascii")
         self.headers = {"Authorization": f"Basic {credentials}", "Content-Type": "application/json"}
         self.url = f"{base_url}/?" + urlencode({
-            "query": f"INSERT INTO smoke.{self.table} FORMAT JSONEachRow",
+            "query": f"INSERT INTO {self.database}.{self.table} FORMAT JSONEachRow",
             "wait_end_of_query": 1,
         })
         self.retries = runtime_context.get_metrics_group().counter("clickhouse_retries")
@@ -243,25 +244,33 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--topic", required=True)
     parser.add_argument("--checkpoint", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--replay-database")
     args = parser.parse_args()
     topic = args.topic
+    replay = args.replay_database
+    if replay is not None and not re.fullmatch(r"replay_[a-z0-9_]{1,48}", replay):
+        parser.error("replay database must be named replay_<lowercase letters, digits, or underscores>")
+    database = replay or "smoke"
+    job_name = f"wikipedia-edit-stream-m1-{topic}" if replay is None else f"wikipedia-edit-replay:{database}:{topic}"
     source = (
         KafkaSource.builder()
         .set_bootstrap_servers(os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092"))
         .set_topics(topic)
-        .set_group_id(f"wikipedia-edit-stream-m1-{topic}")
+        .set_group_id(job_name)
         .set_starting_offsets(KafkaOffsetsInitializer.earliest())
         .set_value_only_deserializer(SimpleStringSchema())
-        .build()
     )
+    if replay is not None:
+        source.set_bounded(KafkaOffsetsInitializer.latest())
     env = StreamExecutionEnvironment.get_execution_environment()
-    if args.checkpoint:
+    if args.checkpoint and replay is None:
         env.enable_checkpointing(5000)
         checkpoint_config = env.get_checkpoint_config()
         checkpoint_config.set_checkpointing_mode(CheckpointingMode.EXACTLY_ONCE)
         checkpoint_config.set_checkpoint_storage_dir("file:///opt/flink/checkpoints")
         env.set_restart_strategy(RestartStrategies.fixed_delay_restart(3, 5000))
-    raw = env.from_source(source, WatermarkStrategy.no_watermarks(), "kafka-events").uid(f"kafka-events:{topic}")
+    source_uid = f"kafka-events:{topic}" if replay is None else f"kafka-events:{database}:{topic}"
+    raw = env.from_source(source.build(), WatermarkStrategy.no_watermarks(), "kafka-events").uid(source_uid)
     parsed = raw.process(ParseEvents()).name("parse-events").uid("parse-events")
     matching = parsed.process(ScopeFilter()).name("scope-filter").uid("scope-filter")
     unique = matching.key_by(lambda event: event["event_id"], Types.STRING()).process(
@@ -273,7 +282,7 @@ def main():
         )
     ).uid("assign-event-time")
 
-    detail_rows = timed.map(WriteRows("wiki_events"), Types.PICKLED_BYTE_ARRAY())
+    detail_rows = timed.map(WriteRows("wiki_events", database), Types.PICKLED_BYTE_ARRAY())
     detail_rows.name("write-wiki-events").uid("write-wiki-events")
     add_discarding_sink(detail_rows, "clickhouse-wiki-events").set_parallelism(1)
 
@@ -284,13 +293,13 @@ def main():
         .side_output_late_data(LATE)
     )
     metrics = windows.aggregate(CountEdits(), AttachWindow()).name("finalized-minute-kpi").uid("finalized-minute-kpi")
-    metric_rows = metrics.map(WriteRows("wiki_metrics_1m"), Types.PICKLED_BYTE_ARRAY())
+    metric_rows = metrics.map(WriteRows("wiki_metrics_1m", database), Types.PICKLED_BYTE_ARRAY())
     metric_rows.name("write-wiki-metrics").uid("write-wiki-metrics")
     add_discarding_sink(metric_rows, "clickhouse-wiki-metrics").set_parallelism(1)
 
     late_events = metrics.get_side_output(LATE).process(CountLate()).name("late-event-counter").uid("late-event-counter")
     add_discarding_sink(late_events, "discard-counted-late-events")
-    env.execute(f"wikipedia-edit-stream-m1-{topic}")
+    env.execute(job_name)
 
 
 if __name__ == "__main__":
