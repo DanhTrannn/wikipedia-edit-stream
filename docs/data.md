@@ -26,6 +26,7 @@ Filtering is applied again in Flink so direct Kafka inputs follow the same rules
 | --- | --- | --- |
 | `invalid_events` | A Kafka record fails JSON parsing or contract validation. | No detail or KPI contribution. |
 | `filtered_events` | A contract-valid record is outside `viwiki` article edits. | No detail or KPI contribution. |
+| `future_events` | An in-scope record is more than five seconds ahead of the TaskManager clock. | No detail, deduplication state, or watermark contribution. |
 | `duplicate_events` | An eligible record repeats an `event_id` still present in deduplication state. | No new detail or KPI contribution. |
 | `late_events` | An eligible, unique edit reaches the KPI branch after its event-time window closed. | Detail is written; the finalized KPI does not change. |
 

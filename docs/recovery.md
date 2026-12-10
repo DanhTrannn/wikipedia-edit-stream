@@ -1,10 +1,10 @@
-# Optional Flink checkpoint recovery
+# Flink recovery and replay
 
-Regular `make submit TOPIC=name` leaves checkpointing off. `CHECKPOINT=1` opts into 5-second checkpoints, Flink's `EXACTLY_ONCE` checkpoint mode, local file checkpoint storage, and three fixed-delay restart attempts. Checkpoints restore Flink operator state and Kafka offsets; ClickHouse HTTP inserts are outside a coordinated transaction, so this is not an end-to-end exactly-once guarantee or high-availability setup.
+Regular `make submit TOPIC=name` enables 5-second checkpoints with Flink's `EXACTLY_ONCE` checkpoint mode, local file storage, and three fixed-delay restart attempts. Use `CHECKPOINT=0` for control runs. A checkpoint restores operator state and Kafka offsets. ClickHouse HTTP inserts run outside that transaction and retries can create physical duplicates.
 
 ## What the restart check proves
 
-The local integration check compares a run without a restart to a run that stops and starts only the TaskManager. Both runs finished with KPI `3` and detail IDs A/B/C/D, including late D. The harness and run evidence stay local; the manual procedure below does not need them.
+Run `make demo` for the control and `make demo-recovery` for the TaskManager restart. Both verify KPI `3` and detail IDs A/B/C/D, including late D. The recovery demo checks the actual container and the Flink REST API before sending B and C.
 
 | Observation | What it establishes |
 | --- | --- |
@@ -136,3 +136,31 @@ After saving any needed local acceptance evidence, clean up only this disposable
 ```sh
 docker compose --project-name "$COMPOSE_PROJECT_NAME" down
 ```
+
+## Stop and resume without closing an open minute
+
+```sh
+make savepoint-stop JOB_ID="$JOB_ID"
+make submit TOPIC="$TOPIC" SAVEPOINT="$SAVED_PATH"
+```
+
+Use the path printed by Flink and the original Kafka topic. This procedure leaves open windows in the savepoint by omitting `--drain`. The verified procedure uses savepoints created with the current operator UIDs.
+
+## Recompute and publish selected KPI keys
+
+Use a fresh replay database and an existing Kafka topic. The bounded job reads the retained input through the end offsets captured at startup.
+
+```sh
+make submit TOPIC="$TOPIC" REPLAY_DB=replay_review
+python3 clickhouse/replay.py compare replay_review \
+  --start 2020-01-02T10:00Z --end 2020-01-02T11:00Z
+```
+
+Review the counts by wiki and minute. The comparison excludes trailing windows that only closed when the bounded job ended. To publish, keep the live job at a savepoint, stop the project's TaskManager, and pass the finished replay job ID with the reviewed interval.
+
+```sh
+python3 clickhouse/replay.py publish replay_review --job-id "$REPLAY_JOB_ID" \
+  --start 2020-01-02T10:00Z --end 2020-01-02T11:00Z
+```
+
+Publication exchanges the prepared KPI table with the current table. Unselected keys stay in place, while the previous table is retained under the backup name printed by the command. Start the TaskManager and restore the live job after publication.
