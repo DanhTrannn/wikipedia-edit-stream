@@ -39,7 +39,7 @@ def require_no_writer():
         raise ValueError("Stop the active job with a savepoint, then stop this project's TaskManager before publishing")
 
 
-def publish(database, job_id, selected):
+def publish(database, job_id, finalized_minutes):
     project = compose("ps", "-q", "clickhouse")
     if not project:
         raise ValueError("Start this project's ClickHouse before publishing")
@@ -51,13 +51,13 @@ def publish(database, job_id, selected):
                                  f"http://127.0.0.1:8081/jobs/{job_id}"))
         if job["state"] != "FINISHED" or not job["name"].startswith(f"wikipedia-edit-replay:{database}:"):
             raise ValueError("Supply the FINISHED Flink job ID for this replay database")
-        if sql(f"SELECT count() FROM ({selected})") == "0":
+        if sql(f"SELECT count() FROM ({finalized_minutes})") == "0":
             raise ValueError("The interval contains no replay windows closed before the input ended")
         backup = f"smoke.wiki_metrics_before_{uuid4().hex}"
         sql(f"""
             CREATE TABLE {backup} AS {MAIN};
             INSERT INTO {backup}
-            WITH replacement AS ({selected})
+            WITH replacement AS ({finalized_minutes})
             SELECT wiki, window_start, edit_count FROM {MAIN} FINAL
             WHERE (wiki, window_start) NOT IN (SELECT wiki, window_start FROM replacement)
             UNION ALL SELECT wiki, window_start, edit_count FROM replacement;
@@ -90,8 +90,7 @@ def main():
     if not args.start or not args.end or args.start >= args.end:
         parser.error("supply an increasing --start and --end UTC interval")
     interval = f"window_start >= '{args.start}' AND window_start < '{args.end}'"
-    # A bounded source's terminal watermark can flush an incomplete trailing minute.
-    selected = f"""
+    finalized_minutes = f"""
         SELECT wiki, window_start, edit_count FROM {database}.wiki_metrics_1m FINAL
         WHERE {interval}
         AND window_start + INTERVAL 1 MINUTE <= (
@@ -101,17 +100,17 @@ def main():
     if args.action == "compare":
         print(sql(f"""
             WITH main AS (SELECT wiki, window_start, edit_count FROM {MAIN} FINAL WHERE {interval}),
-                 replay AS ({selected})
+                 replay AS ({finalized_minutes})
             SELECT coalesce(main.wiki, replay.wiki) AS wiki,
                    coalesce(main.window_start, replay.window_start) AS window_start,
                    main.edit_count AS main_count, replay.edit_count AS replay_count
             FROM main FULL OUTER JOIN replay ON main.wiki = replay.wiki AND main.window_start = replay.window_start
             ORDER BY wiki, window_start SETTINGS join_use_nulls = 1 FORMAT TSVWithNames
         """))
-    else:
-        if not args.job_id or not re.fullmatch(r"[0-9a-f]{32}", args.job_id):
-            parser.error("publish requires the FINISHED replay --job-id")
-        publish(database, args.job_id, selected)
+        return
+    if not args.job_id or not re.fullmatch(r"[0-9a-f]{32}", args.job_id):
+        parser.error("publish requires the FINISHED replay --job-id")
+    publish(database, args.job_id, finalized_minutes)
 
 
 if __name__ == "__main__":

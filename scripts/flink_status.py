@@ -5,7 +5,7 @@ import argparse
 import json
 import sys
 import time
-from urllib.error import HTTPError, URLError
+from urllib.error import URLError
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
@@ -91,7 +91,7 @@ def classify(before, after):
     lag = [row["metrics"].get("pendingRecords") for row in sources]
     if any(value is not None and value > 0 for value in lag):
         return "kafka_backlog_without_source_progress"
-    if lag and all(value == 0 for value in lag):
+    if all(value == 0 for value in lag):
         return "waiting_for_input_no_observed_kafka_backlog"
     return "no_source_progress_backlog_unknown"
 
@@ -113,7 +113,7 @@ def main():
         before = snapshot(get, args.job_id)
         time.sleep(args.observe)
         after = snapshot(get, args.job_id)
-    except (HTTPError, URLError, TimeoutError, ValueError) as error:
+    except (URLError, TimeoutError, ValueError) as error:
         print(f"Flink REST observation failed: {error}", file=sys.stderr)
         return 1
     print(json.dumps({"observation": classify(before, after), **after}, indent=2))

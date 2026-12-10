@@ -4,6 +4,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import signal
 import sys
 import tempfile
@@ -14,7 +15,7 @@ import urllib.request
 from datetime import datetime, timezone
 
 STREAM_URL = "https://stream.wikimedia.org/v2/stream/recentchange"
-FIELDS = ("event_id", "event_time", "wiki", "namespace", "type")
+EVENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
 class KafkaPublishError(Exception):
@@ -36,8 +37,7 @@ def iter_sse_frames(lines, should_stop=lambda: False):
                 data.clear()
             cursor = None
         elif line.startswith("data:"):
-            value = line[5:]
-            data.append(value[1:] if value.startswith(" ") else value)
+            data.append(line[5:].removeprefix(" "))
         elif line.startswith("id:"):
             cursor = line[3:].removeprefix(" ")
 
@@ -52,7 +52,7 @@ def load_cursor(path, stream, topic):
         state = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
-    except (ValueError, UnicodeError):
+    except ValueError:
         raise ValueError("SSE cursor file is corrupt") from None
     if not isinstance(state, dict) or not valid_cursor(state.get("id")):
         raise ValueError("SSE cursor file is corrupt")
@@ -84,15 +84,15 @@ def save_cursor(path, stream, topic, cursor):
 def normalize_event(event):
     if not isinstance(event, dict):
         return None
+    wiki, namespace, event_type = event.get("wiki"), event.get("namespace"), event.get("type")
+    if wiki != "viwiki" or type(namespace) is not int or namespace != 0 or event_type != "edit":
+        return None
     meta = event.get("meta")
     if not isinstance(meta, dict) or meta.get("domain") == "canary":
         return None
     event_id = meta.get("id")
     timestamp = event.get("timestamp")
-    wiki, namespace, event_type = event.get("wiki"), event.get("namespace"), event.get("type")
-    if not isinstance(event_id, str) or not 1 <= len(event_id) <= 128:
-        return None
-    if any(c not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-" for c in event_id):
+    if not isinstance(event_id, str) or not EVENT_ID.fullmatch(event_id):
         return None
     if type(timestamp) is not int or timestamp < 0:
         return None
@@ -100,9 +100,8 @@ def normalize_event(event):
         event_time = datetime.fromtimestamp(timestamp, timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     except (OverflowError, OSError, ValueError):
         return None
-    if wiki != "viwiki" or type(namespace) is not int or namespace != 0 or event_type != "edit":
-        return None
-    return dict(zip(FIELDS, (event_id, event_time, wiki, namespace, event_type)))
+    return dict(event_id=event_id, event_time=event_time, wiki=wiki,
+                namespace=namespace, type=event_type)
 
 
 def publish_with_ack(producer, topic, record, timeout):
@@ -135,19 +134,25 @@ def run(args, stop):
     cursor = load_cursor(cursor_file, stream_url, args.topic) if cursor_file else None
     producer = Producer({"bootstrap.servers": args.bootstrap_servers, "enable.idempotence": False,
                          "acks": "all", "message.timeout.ms": 15000})
-    deadline = time.monotonic() + args.duration if args.duration else None
+    deadline = time.monotonic() + args.duration if args.duration else math.inf
+
+    def should_stop():
+        return stop.is_set() or time.monotonic() >= deadline
+
+    def timeout(limit):
+        return min(limit, max(0.1, deadline - time.monotonic()))
+
     published = 0
     backoff = 1.0
-    while not stop.is_set() and (deadline is None or time.monotonic() < deadline):
-        remaining = max(0.1, deadline - time.monotonic()) if deadline else 15.0
+    while not should_stop():
         headers = {"Accept": "text/event-stream", "User-Agent": user_agent}
         if cursor is not None:
             headers["Last-Event-ID"] = cursor.encode("utf-8")
         request = urllib.request.Request(stream_url, headers=headers)
         try:
-            with urllib.request.urlopen(request, timeout=min(15.0, remaining)) as response:
-                for frame_cursor, payload in iter_sse_frames(response, lambda: stop.is_set() or (deadline is not None and time.monotonic() >= deadline)):
-                    if stop.is_set() or (deadline and time.monotonic() >= deadline):
+            with urllib.request.urlopen(request, timeout=timeout(15.0)) as response:
+                for frame_cursor, payload in iter_sse_frames(response, should_stop):
+                    if should_stop():
                         break
                     if payload == "[DONE]":
                         continue
@@ -157,16 +162,17 @@ def run(args, stop):
                         if cursor_file:
                             raise ValueError("SSE frame contains invalid JSON") from None
                         continue
-                    if cursor_file and (record is not None or frame_cursor is not None) and not valid_cursor(frame_cursor):
+                    has_cursor = frame_cursor is not None
+                    if cursor_file and (has_cursor or record is not None) and not valid_cursor(frame_cursor):
                         raise ValueError("SSE frame has no usable cursor")
                     if record is not None:
                         try:
-                            publish_with_ack(producer, args.topic, record, min(args.ack_timeout, max(0.1, deadline - time.monotonic()) if deadline else args.ack_timeout))
+                            publish_with_ack(producer, args.topic, record, timeout(args.ack_timeout))
                         except Exception as error:
                             raise KafkaPublishError("Kafka publish failed; delivery outcome may be ambiguous") from error
                         published += 1
                         print(f"Kafka ACK: event_id={record['event_id']} event_time={record['event_time']}", flush=True)
-                    if cursor_file and frame_cursor is not None:
+                    if cursor_file and has_cursor:
                         try:
                             save_cursor(cursor_file, stream_url, args.topic, frame_cursor)
                         except OSError:
@@ -185,12 +191,10 @@ def run(args, stop):
                 raise RuntimeError(f"SSE connection rejected (HTTP {error.code})") from None
             if not stop.is_set():
                 print(f"SSE HTTP {error.code}; reconnecting in {backoff:g}s", file=sys.stderr, flush=True)
-        except (urllib.error.URLError, TimeoutError, OSError) as error:
+        except OSError as error:
             if not stop.is_set():
                 print(f"SSE connection ended ({type(error).__name__}); reconnecting in {backoff:g}s", file=sys.stderr, flush=True)
-        if deadline and time.monotonic() >= deadline:
-            break
-        if stop.wait(min(backoff, max(0, deadline - time.monotonic())) if deadline else backoff):
+        if stop.wait(min(backoff, max(0, deadline - time.monotonic()))):
             break
         backoff = min(backoff * 2, 30.0)
     return published

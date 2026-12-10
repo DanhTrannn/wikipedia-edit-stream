@@ -5,7 +5,6 @@ for table in wiki_events wiki_metrics_1m; do
     clickhouse-client --user smoke_admin --query "SELECT * FROM smoke.${table} LIMIT 0" >/dev/null
 done
 
-# The temporary init server listens on loopback only.
 CLICKHOUSE_PASSWORD="$FLINK_WRITER_PASSWORD" clickhouse-client \
     --host clickhouse --user flink_writer --multiquery --query "
     INSERT INTO smoke.wiki_events (event_id, event_time, wiki, namespace, type)
