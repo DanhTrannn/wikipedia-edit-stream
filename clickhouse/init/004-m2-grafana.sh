@@ -24,4 +24,9 @@
         echo 'Could not provision the Grafana reader through the ClickHouse localhost admin' >&2
         exit 1
     fi
+    if ! CLICKHOUSE_PASSWORD="$password" clickhouse-client --host 127.0.0.1 --user grafana_reader \
+        --query 'SELECT edit_count FROM smoke.wiki_metrics_1m FINAL LIMIT 0' >/dev/null 2>&1; then
+        echo 'Grafana reader login failed. Reuse the saved password for this volume or rotate it explicitly in ClickHouse before retrying.' >&2
+        exit 1
+    fi
 )

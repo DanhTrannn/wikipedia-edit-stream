@@ -35,10 +35,7 @@ services:
         parallelism.default: 1
         python.client.executable: /opt/pyflink/venv/bin/python3
         python.executable: /opt/pyflink/venv/bin/python3
-      CLICKHOUSE_USER: flink_writer
-      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?Set CLICKHOUSE_PASSWORD in the environment}
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-      CLICKHOUSE_URL: http://clickhouse:8123
     volumes:
       - ./pyflink-job:/opt/flink/local-job:ro
       - flink-checkpoints:/opt/flink/checkpoints
@@ -102,6 +99,12 @@ services:
       - clickhouse-data:/var/lib/clickhouse
       - ./clickhouse/init:/docker-entrypoint-initdb.d:ro
       - ./clickhouse/users.d/00-default-loopback.xml:/etc/clickhouse-server/users.d/zz-default-loopback.xml:ro
+      - ./clickhouse/ready.sh:/opt/wiki/clickhouse-ready.sh:ro
+    healthcheck:
+      test: [CMD-SHELL, "/bin/sh /opt/wiki/clickhouse-ready.sh"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
 
   grafana:
     profiles: [grafana]
