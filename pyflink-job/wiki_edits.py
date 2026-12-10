@@ -236,7 +236,7 @@ class WriteRows(MapFunction):
 def add_discarding_sink(stream, name):
     jvm = get_gateway().jvm
     sink = jvm.org.apache.flink.streaming.api.functions.sink.DiscardingSink()
-    return DataStreamSink(stream._j_data_stream.addSink(sink)).name(name)
+    return DataStreamSink(stream._j_data_stream.addSink(sink)).name(name).uid(name)
 
 
 def main():
@@ -261,19 +261,20 @@ def main():
         checkpoint_config.set_checkpointing_mode(CheckpointingMode.EXACTLY_ONCE)
         checkpoint_config.set_checkpoint_storage_dir("file:///opt/flink/checkpoints")
         env.set_restart_strategy(RestartStrategies.fixed_delay_restart(3, 5000))
-    raw = env.from_source(source, WatermarkStrategy.no_watermarks(), "kafka-events")
-    parsed = raw.process(ParseEvents()).name("parse-events")
-    matching = parsed.process(ScopeFilter()).name("scope-filter")
+    raw = env.from_source(source, WatermarkStrategy.no_watermarks(), "kafka-events").uid(f"kafka-events:{topic}")
+    parsed = raw.process(ParseEvents()).name("parse-events").uid("parse-events")
+    matching = parsed.process(ScopeFilter()).name("scope-filter").uid("scope-filter")
     unique = matching.key_by(lambda event: event["event_id"], Types.STRING()).process(
         Deduplicate()
-    ).name("deduplicate-events")
+    ).name("deduplicate-events").uid("deduplicate-events")
     timed = unique.assign_timestamps_and_watermarks(
         WatermarkStrategy.for_bounded_out_of_orderness(Duration.of_seconds(30)).with_timestamp_assigner(
             EventTimestampAssigner()
         )
-    )
+    ).uid("assign-event-time")
 
-    detail_rows = timed.map(WriteRows("wiki_events"), Types.PICKLED_BYTE_ARRAY()).name("write-wiki-events")
+    detail_rows = timed.map(WriteRows("wiki_events"), Types.PICKLED_BYTE_ARRAY())
+    detail_rows.name("write-wiki-events").uid("write-wiki-events")
     add_discarding_sink(detail_rows, "clickhouse-wiki-events").set_parallelism(1)
 
     windows = (
@@ -282,11 +283,12 @@ def main():
         .allowed_lateness(0)
         .side_output_late_data(LATE)
     )
-    metrics = windows.aggregate(CountEdits(), AttachWindow()).name("finalized-minute-kpi")
-    metric_rows = metrics.map(WriteRows("wiki_metrics_1m"), Types.PICKLED_BYTE_ARRAY()).name("write-wiki-metrics")
+    metrics = windows.aggregate(CountEdits(), AttachWindow()).name("finalized-minute-kpi").uid("finalized-minute-kpi")
+    metric_rows = metrics.map(WriteRows("wiki_metrics_1m"), Types.PICKLED_BYTE_ARRAY())
+    metric_rows.name("write-wiki-metrics").uid("write-wiki-metrics")
     add_discarding_sink(metric_rows, "clickhouse-wiki-metrics").set_parallelism(1)
 
-    late_events = metrics.get_side_output(LATE).process(CountLate()).name("late-event-counter")
+    late_events = metrics.get_side_output(LATE).process(CountLate()).name("late-event-counter").uid("late-event-counter")
     add_discarding_sink(late_events, "discard-counted-late-events")
     env.execute(f"wikipedia-edit-stream-m1-{topic}")
 

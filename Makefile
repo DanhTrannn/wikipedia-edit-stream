@@ -5,8 +5,12 @@ SHELL := /bin/sh
 
 override TOPIC := $(value TOPIC)
 override CHECKPOINT := $(value CHECKPOINT)
+override SAVEPOINT := $(value SAVEPOINT)
+override JOB_ID := $(value JOB_ID)
 export TOPIC
 export CHECKPOINT
+export SAVEPOINT
+export JOB_ID
 
 ifneq ($(strip $(CLICKHOUSE_PASSWORD)),)
 export CLICKHOUSE_PASSWORD
@@ -22,12 +26,14 @@ endif
 
 PYFLINK_JOB := /opt/flink/local-job/wiki_edits.py
 
-.PHONY: help up ps submit jobs grafana-up live-smoke
+.PHONY: help up ps submit jobs grafana-up live-smoke savepoint-stop
 
 help:
 	@printf '%s\n' 'make up                 Start the local stack and wait for readiness' \
 	  'make ps                 Show stack services' \
 	  'make submit TOPIC=name [CHECKPOINT=0]  Submit PyFlink with checkpoints enabled by default' \
+	  'make savepoint-stop JOB_ID=id  Stop the job without draining open windows' \
+	  'make submit TOPIC=name SAVEPOINT=path  Restore with the original Kafka topic' \
 	  'make jobs               Show Flink jobs' \
 	  'make grafana-up         Provision the reader and start Grafana after make up' \
 	  'make live-smoke         Read Wikimedia for 120s and publish acknowledged viwiki edits'
@@ -57,6 +63,13 @@ ps:
 jobs:
 	docker compose exec -T jobmanager flink list
 
+savepoint-stop:
+	case "$$JOB_ID" in
+	  ''|*[!0-9a-f]*) echo 'JOB_ID must be a Flink job ID' >&2; exit 2 ;;
+	esac
+	[ "$${#JOB_ID}" -eq 32 ] || { echo 'JOB_ID must be a Flink job ID' >&2; exit 2; }
+	docker compose exec -T jobmanager flink stop --savepointPath file:///opt/flink/checkpoints "$$JOB_ID"
+
 grafana-up:
 	@: "$${GRAFANA_CLICKHOUSE_PASSWORD:?Export GRAFANA_CLICKHOUSE_PASSWORD}"
 	: "$${GRAFANA_ADMIN_PASSWORD:?Export GRAFANA_ADMIN_PASSWORD}"
@@ -83,5 +96,7 @@ submit:
 	  container=$$(docker compose ps --status running -q "$$service"); \
 	  [ -n "$$container" ] || { echo "Stack is not ready ($$service); run make up first" >&2; exit 2; }; \
 	done
+	set --
+	if [ -n "$$SAVEPOINT" ]; then set -- -s "$$SAVEPOINT"; fi
 	docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$TOPIC" --partitions 1 --replication-factor 1
-	docker compose exec -T jobmanager flink run -d -py $(PYFLINK_JOB) --topic "$$TOPIC" $$checkpoint_arg
+	docker compose exec -T jobmanager flink run -d "$$@" -py $(PYFLINK_JOB) --topic "$$TOPIC" $$checkpoint_arg
