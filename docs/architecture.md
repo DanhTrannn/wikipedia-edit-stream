@@ -1,36 +1,58 @@
-# Pipeline architecture
+# Kiến trúc hệ thống
 
-```text
-Synthetic JSON ──────────────────┐
-Wikimedia SSE → Python producer ─┴→ Kafka → PyFlink
-                                             ├─→ ClickHouse: wiki_events
-                                             └─→ ClickHouse: wiki_metrics_1m → Grafana
+Xem [hợp đồng dữ liệu và KPI](data.md), [cách khởi chạy](setup.md) và [kiểm tra vận hành](operations.md).
+
+## 1. Phạm vi
+
+Đồ án quan sát lượt sửa bài trên Wikipedia tiếng Việt và tính số lượt theo từng phút UTC đã chốt. Bản tin đủ điều kiện có `wiki = 'viwiki'`, `namespace = 0` và `type = 'edit'`. Kết quả phản ánh các lượt sửa pipeline đã quan sát được từ nguồn.
+
+Stack chạy local bằng Docker Compose. Topic do `make submit` tạo có một partition, và job Flink mặc định chạy với parallelism 1.
+
+## 2. Thành phần
+
+| Thành phần | Trách nhiệm | Cấu hình hoặc mã nguồn |
+| --- | --- | --- |
+| Python producer | Đọc Wikimedia EventStreams qua SSE, lọc bản tin và đợi Kafka ACK khi gửi một bản tin hợp lệ. Chế độ liên tục lưu cursor trong volume. | [Producer](../producer/producer.py) |
+| Kafka | Giữ bản tin theo topic và offset. Job thường đọc từ offset sớm nhất còn giữ khi nộp mới. | [Docker Compose](../compose.yaml) |
+| Flink Session | JobManager điều phối và cung cấp UI/REST. TaskManager chạy các operator PyFlink. Có thể nộp lại job Python mà vẫn dùng cụm Flink hiện tại. | [Job](../pyflink-job/wiki_edits.py) |
+| ClickHouse | Nhận từng dòng qua HTTP. Bảng chi tiết giữ các lượt hợp lệ, còn bảng KPI giữ số đếm phút đã chốt. | [Schema](../clickhouse/init/003-m1.sql) |
+| Grafana | Đọc `wiki_metrics_1m FINAL` để vẽ theo phút, tính tổng trong khoảng chọn, tìm phút cao điểm và phút chốt gần nhất. | [Dashboard](../grafana/dashboards/wiki-edits.json) |
+
+## 3. Luồng xử lý theo thời gian sự kiện
+
+```mermaid
+flowchart LR
+    Source["Wikimedia SSE"] --> Producer["Lọc và chuẩn hóa"]
+    Producer --> Kafka --> Validate["Kiểm tra dữ liệu, scope và timestamp tương lai"]
+    Validate --> Unique["Loại trùng theo event_id"]
+    Unique --> Time["Gán event time và watermark"]
+    Time --> Details["wiki_events"]
+    Time --> Window["Cửa sổ UTC 1 phút"]
+    Window --> KPI["wiki_metrics_1m"] --> Grafana
 ```
 
-## Service boundaries
+1. **Kiểm tra và lọc.** PyFlink kiểm tra lại hợp đồng Kafka, phạm vi wiki và timestamp. Bản tin hợp lệ về cấu trúc nhưng đi trước đồng hồ TaskManager quá 5 giây bị loại trước bước dedup và tăng `future_events`.
+2. **Loại trùng.** State được khóa theo `event_id` và có TTL 24 giờ theo thời gian xử lý. Bản tin lặp lại trong thời gian state còn hiệu lực bị loại trước khi gán watermark.
+3. **Gán event time và chia nhánh.** Flink lấy `event_time` trong bản tin và dùng watermark có độ lệch 30 giây so với timestamp lớn nhất đã thấy. Nhánh chi tiết ghi cả lượt hợp lệ đến muộn. Nhánh KPI gom theo wiki và cửa sổ phút UTC.
+4. **Chốt cửa sổ.** Khi watermark tới mốc chốt, Flink ghi một số đếm cho phút đó. `allowed_lateness=0` giữ nguyên kết quả của cửa sổ nếu sau đó có lượt đến muộn. Lượt này tăng bộ đếm `late_events`.
 
-| Component | Responsibility | What to check |
-| --- | --- | --- |
-| Python producer | Filters and normalizes Wikimedia events; publishes only the [five-field contract](data.md#input-contract). | An ACK confirms receipt by Kafka, not ingestion by ClickHouse or finalization in Grafana. |
-| Kafka | Buffers normalized records. Synthetic fixtures bypass the live producer and write directly to Kafka. | Producer and job use the same topic. `make submit` creates the topic if needed. |
-| Flink Session cluster | JobManager coordinates the job; TaskManager runs the operators. The local configuration uses one Kafka partition per demo topic and default parallelism of one. | Check for a registered TaskManager, then check the job and its operators after submission. Editing and resubmitting the mounted Python job does not rebuild or restart the cluster. |
-| ClickHouse | Stores event details and finalized minute counts in separate tables. Flink writes individual rows over HTTP. | Query the table that matches the question: accepted events or finalized counts. |
-| Grafana | Plots the finalized KPI with a reader account scoped to the KPI table. | Compare the panel with SQL for the same UTC range. The reader cannot insert or read event details. |
+Trong [ca đối soát](data.md#4-doi-soat-mot-phut), W có timestamp `10:01:40 UTC` nên đẩy watermark qua cuối phút `10:00`. Nếu nguồn đứng yên, đồng hồ tiếp tục chạy nhưng event time chưa có mốc mới để đẩy watermark. Dashboard hiển thị kết quả theo những phút có dòng KPI đã chốt.
 
-Docker Compose starts the core services; Grafana and the live producer are optional profiles. Kafka and ClickHouse stay on the Compose network. Only the Flink and Grafana UIs publish host ports, both bound to loopback. Use separate Compose projects for synthetic and live runs so they do not share Kafka and ClickHouse data.
+<a id="quyen-va-trien-khai"></a>
 
-## How a minute closes
+## 4. Quyền và triển khai
 
-1. Parse the JSON and validate the contract. Keep only `viwiki` article edits (`namespace = 0`, `type = 'edit'`). Filtering before deduplication means an out-of-scope record cannot reserve the ID of an eligible edit.
-2. Deduplicate by `event_id` using keyed state with a 24-hour processing-time TTL. IDs are remembered for a limited time, so arbitrary replays are not permanently deduplicated.
-3. Assign event time and generate a watermark from eligible, unique events with 30 seconds of out-of-order tolerance. A future-dated record filtered out in step 1 cannot move the watermark. The 30 seconds is measured against observed event time, not a wall-clock wait after each minute.
-4. Split the stream. The detail branch writes valid, unique events, including late ones. The KPI branch counts in one-minute UTC windows with no revisions after finalization. A unique edit that misses its window increments `late_events` but does not change the KPI.
+| Tài khoản hoặc tài nguyên | Phạm vi sử dụng |
+| --- | --- |
+| `flink_writer` | TaskManager dùng để ghi vào các bảng đích. Password được cấp qua Compose secret và đọc khi writer khởi tạo. |
+| `grafana_reader` | Tài khoản chỉ đọc bảng KPI trong ClickHouse. Tài khoản admin của Grafana dùng để đăng nhập giao diện. |
+| `smoke_admin` | Tài khoản cục bộ trong ClickHouse để đối soát SQL. |
+| Named volumes | `kafka-data` giữ topic, `clickhouse-data` giữ dữ liệu và tài khoản, `flink-checkpoints` giữ state, `producer-cursor` giữ cursor của service SSE. |
 
-In the [synthetic fixture](data.md#walk-through-one-minute), W has event time `10:01:40 UTC`, which moves the watermark past the end of the `10:00` minute. D is sent only after SQL confirms that minute closed. If no later eligible events arrive, a minute may remain open even while the job is running. Grafana does not fill missing minutes with zero.
+Kafka và ClickHouse dùng mạng Compose. Flink UI và Grafana bind trên loopback của máy chạy. Dùng các Compose project riêng cho dữ liệu thật và ca thử tổng hợp để giữ dữ liệu độc lập. [Thiết lập local](setup.md)
 
-## Replay and recovery
+## 5. Giới hạn vận hành
 
-- A new submission starts at the earliest available Kafka offset. A new topic avoids replaying the old topic, but does not clear rows in ClickHouse.
-- Checkpointing is off by default. The [TaskManager restart check](recovery.md) uses `CHECKPOINT=1` and verifies that the same job restores state and Kafka offsets from a completed checkpoint. This is a single-machine test, not a test of JobManager loss or high availability.
-- ClickHouse HTTP inserts are not coordinated with Flink checkpoints. A retry can write a physical duplicate; `FINAL` consolidates rows by their sorting key on read, but does not make the sink transactional or the pipeline exactly-once.
-- The bounded Wikimedia producer retries SSE connections but does not guarantee resume or backfill. A smoke run exercises the live path; it does not measure throughput or prove complete source coverage.
+- **Khôi phục job.** Checkpoint 5 giây của Flink lưu state và offset Kafka. ClickHouse ghi qua HTTP bên ngoài giao dịch checkpoint. Sau khi mất phản hồi từ server, retry có thể tạo thêm dòng vật lý cho cùng khóa. [Recovery và replay](recovery.md)
+- **Ghi ClickHouse.** Writer có tối đa tám lần gửi cho một dòng khi gặp lỗi kết nối hoặc HTTP tạm thời. Lỗi bị từ chối trả về status HTTP và mã ClickHouse nếu server cung cấp.
+- **Nối lại SSE.** Cursor SSE đánh dấu vị trí đọc nguồn, còn `event_id` xác định lượt sửa. Service lưu cursor sau Kafka ACK của lượt hợp lệ hoặc sau khi lọc một frame có cursor hợp lệ. Khả năng đọc lại phụ thuộc cursor đã lưu và dữ liệu nguồn còn giữ.

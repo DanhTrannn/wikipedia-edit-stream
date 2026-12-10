@@ -3,16 +3,11 @@ SHELL := /bin/sh
 .SHELLFLAGS := -eu -c
 .DEFAULT_GOAL := help
 
-override TOPIC := $(value TOPIC)
-override CHECKPOINT := $(value CHECKPOINT)
-override SAVEPOINT := $(value SAVEPOINT)
-override JOB_ID := $(value JOB_ID)
-override REPLAY_DB := $(value REPLAY_DB)
-export TOPIC
-export CHECKPOINT
-export SAVEPOINT
-export JOB_ID
-export REPLAY_DB
+override export TOPIC := $(value TOPIC)
+override export CHECKPOINT := $(value CHECKPOINT)
+override export SAVEPOINT := $(value SAVEPOINT)
+override export JOB_ID := $(value JOB_ID)
+override export REPLAY_DB := $(value REPLAY_DB)
 
 ifneq ($(strip $(CLICKHOUSE_PASSWORD)),)
 export CLICKHOUSE_PASSWORD
@@ -27,6 +22,25 @@ export COMPOSE_PROJECT_NAME
 endif
 
 PYFLINK_JOB := /opt/flink/local-job/wiki_edits.py
+
+override define CHECK_CLICKHOUSE_DOTENV
+from pathlib import Path
+import re
+import sys
+
+prefix = "CLICKHOUSE_PASSWORD="
+lines = Path(".env").read_text().splitlines()
+password = next((line[len(prefix):].strip() for line in lines if line.startswith(prefix)), None)
+if password is None:
+    print("CLICKHOUSE_PASSWORD is missing from .env; set it in the environment or add it to .env", file=sys.stderr)
+    sys.exit(2)
+if len(password) >= 2 and password[0] == password[-1] and password[0] in ("'", '"'):
+    password = password[1:-1]
+if not re.fullmatch(r"[0-9a-f]{64}", password):
+    print("CLICKHOUSE_PASSWORD in .env is invalid; expected 64 lowercase hex characters", file=sys.stderr)
+    sys.exit(2)
+endef
+export CHECK_CLICKHOUSE_DOTENV
 
 .PHONY: help up ps submit jobs grafana-up live-smoke savepoint-stop
 
@@ -56,7 +70,7 @@ up:
 	    echo 'CLICKHOUSE_PASSWORD is missing: set it in the environment or provide a Compose .env file' >&2
 	    exit 2
 	  fi
-	  python3 -c 'import pathlib,re,sys; v=next((x.split("=",1)[1].strip() for x in pathlib.Path(".env").read_text().splitlines() if x.startswith("CLICKHOUSE_PASSWORD=")),None); v=v[1:-1] if v and len(v)>=2 and v[0]==v[-1] and v[0] in ("\"",chr(39)) else v; ok=bool(v and re.fullmatch("[0-9a-f]{64}",v)); print("CLICKHOUSE_PASSWORD is missing from .env; set it in the environment or add it to .env" if v is None else "CLICKHOUSE_PASSWORD in .env is invalid; expected 64 lowercase hex characters",file=sys.stderr) if not ok else None; sys.exit(0 if ok else 2)'
+	  python3 -c "$$CHECK_CLICKHOUSE_DOTENV"
 	fi
 	docker compose build jobmanager taskmanager
 	docker compose up -d --wait

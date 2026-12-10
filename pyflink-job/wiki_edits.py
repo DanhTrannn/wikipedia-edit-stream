@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""PyFlink M1 pipeline for finalized Vietnamese Wikipedia edit minutes."""
-
 import argparse
 import base64
 from datetime import datetime, timedelta, timezone
@@ -42,7 +40,6 @@ EVENT_TIME = re.compile(
     r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)",
     re.ASCII,
 )
-# Allow small clock differences within the 30-second watermark delay.
 MAX_FUTURE_SKEW_MS = 5_000
 INSERT_RETRY_DELAYS = (1, 2, 4, 4, 4, 4, 4)
 RETRYABLE_HTTP_STATUS = {408, 429, 502, 503, 504}
@@ -66,37 +63,31 @@ def parse_event(raw):
     try:
         event = json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_json_constant)
         if not isinstance(event, dict) or set(event) != FIELDS:
-            raise ValueError("unexpected event shape")
+            return None
         event_id, event_time = event["event_id"], event["event_time"]
         wiki, namespace, event_type = event["wiki"], event["namespace"], event["type"]
         if not isinstance(event_id, str) or not EVENT_ID.fullmatch(event_id):
-            raise ValueError("invalid event ID")
+            return None
+        if not isinstance(wiki, str) or not wiki.strip():
+            return None
+        if type(namespace) is not int or not -(2**31) <= namespace < 2**31:
+            return None
+        if not isinstance(event_type, str) or not event_type.strip():
+            return None
         if not isinstance(event_time, str):
-            raise ValueError("invalid event time")
+            return None
         timestamp = EVENT_TIME.fullmatch(event_time)
         if not timestamp:
-            raise ValueError("invalid event time")
+            return None
         seconds, fraction, offset = timestamp.groups()
-        # Python 3.10 needs exactly three or six fractional digits.
         milliseconds = (fraction or "")[:3].ljust(3, "0")
         offset = "+00:00" if offset == "Z" else offset
         utc_time = datetime.fromisoformat(f"{seconds}.{milliseconds}{offset}").astimezone(timezone.utc)
-        if not isinstance(wiki, str) or not wiki.strip():
-            raise ValueError("invalid wiki")
-        if isinstance(namespace, bool) or not isinstance(namespace, int):
-            raise ValueError("invalid namespace")
-        if not -(2**31) <= namespace < 2**31:
-            raise ValueError("namespace is out of range")
-        if not isinstance(event_type, str) or not event_type.strip():
-            raise ValueError("invalid event type")
         event_ms = (utc_time - datetime(1970, 1, 1, tzinfo=timezone.utc)) // timedelta(milliseconds=1)
         return {
-            "event_id": event_id,
+            **event,
             "event_time": utc_time.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
             "event_time_ms": event_ms,
-            "wiki": wiki,
-            "namespace": namespace,
-            "type": event_type,
         }
     except (TypeError, ValueError, OverflowError, RecursionError):
         return None

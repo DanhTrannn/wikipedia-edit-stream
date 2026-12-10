@@ -14,7 +14,7 @@ if [ "${#password}" -ne 64 ]; then
 fi
 
 password_hash=$(printf '%s' "$password" | sha256sum | cut -d ' ' -f 1)
-if ! clickhouse-client --multiquery --query="$(cat <<SQL
+if ! clickhouse-client --multiquery >/dev/null 2>&1 <<SQL
 CREATE TABLE IF NOT EXISTS smoke.flink_events
 (
     event_id String,
@@ -28,7 +28,7 @@ GRANT SYSTEM MERGES ON *.* TO smoke_admin;
 CREATE USER IF NOT EXISTS flink_writer IDENTIFIED WITH sha256_hash BY '$password_hash';
 GRANT INSERT ON smoke.flink_events TO flink_writer;
 SQL
-)" >/dev/null 2>&1; then
+then
   echo "ClickHouse init failed; client error output suppressed" >&2
   exit 1
 fi

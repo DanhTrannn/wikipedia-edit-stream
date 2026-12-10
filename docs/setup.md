@@ -1,30 +1,50 @@
-# Local setup
+# Cài đặt và khởi chạy
 
-Run commands from the repository root. You need Docker with Compose, GNU Make, and Python 3 on the host. The first build downloads the pinned images, Python dependencies, and plugins. You do not need Java or Maven on the host for the current PyFlink job.
+Chạy các lệnh từ thư mục gốc. Xem [kiến trúc](architecture.md) để biết vai trò từng service và [vận hành](operations.md) để kiểm tra stack sau khi khởi động.
 
-## Choose an isolated project
+## 1. Chuẩn bị môi trường
 
-Use a fresh Compose project for each repeatable demo and a different project for live data. Pick unused loopback ports if another project is running. Set these variables before starting services and keep them in the same shell for all commands in that run:
+Máy chạy cần Docker Engine với Docker Compose, GNU Make và Python 3. Lần đầu Docker tải image, cài PyFlink và cài plugin ClickHouse cho Grafana. Java nằm trong image Flink.
 
 ```sh
-export COMPOSE_PROJECT_NAME=wiki-demo-local
-export FLINK_UI_PORT=18081
-export GRAFANA_UI_PORT=13000
+export COMPOSE_PROJECT_NAME=wiki-local
+export KAFKA_TOPIC=wiki-live
 ```
 
-These are example values. Use a new project name for a clean rerun: a new Kafka topic alone does not clear ClickHouse. To resume a previous demo, reuse its project name, ports, and credentials.
+| Biến | Mặc định hoặc cách đặt | Dùng cho |
+| --- | --- | --- |
+| `COMPOSE_PROJECT_NAME` | Tên thư mục repo nếu để trống | Nhóm container, network và volumes. Tách project khi chạy nguồn thật và ca thử tổng hợp. |
+| `CLICKHOUSE_PASSWORD` | Chuỗi 64 ký tự hex viết thường | Password của `flink_writer`. `make up` chỉ sinh vào `.env` khi biến và file đều chưa có. |
+| `FLINK_UI_PORT` | `8081` | Cổng Flink UI/REST trên loopback. |
+| `GRAFANA_UI_PORT` | `3000` | Cổng Grafana trên loopback. |
+| `GRAFANA_CLICKHOUSE_PASSWORD` | Chuỗi 64 ký tự hex viết thường | Password của data source `grafana_reader`. |
+| `GRAFANA_ADMIN_PASSWORD` | Set khi khởi tạo Grafana | Password của tài khoản `admin` để đăng nhập giao diện. |
+| `KAFKA_TOPIC` | `wiki-events` ở producer | Topic producer gửi vào. Dùng cùng giá trị cho `make submit TOPIC=...`. |
+| `WIKIMEDIA_CONTACT` | Email hoặc URL liên hệ do người vận hành quản lý | User-Agent khi chạy producer Wikimedia. |
 
-## Start the session and dashboard
+Khi dùng lại volume, giữ đúng project và password đã cấp. Giữ `.env` và các secret tại máy chạy.
+
+## 2. Chạy Kafka, Flink và ClickHouse
 
 ```sh
 make up
 make ps
+```
+
+`make up` build image Flink dùng chung cho JobManager và TaskManager. ClickHouse chỉ báo healthy sau khi đọc được hai bảng đích và xác thực được hai lệnh ghi rỗng bằng tài khoản writer. Mở <http://127.0.0.1:8081> hoặc cổng `FLINK_UI_PORT` đã đặt, rồi kiểm tra TaskManager đã đăng ký và còn slot.
+
+```sh
+make submit TOPIC="$KAFKA_TOPIC"
 make jobs
 ```
 
-If `CLICKHOUSE_PASSWORD` is not set and `.env` does not exist, `make up` creates a local `.env` with a generated password. Keep the password when reusing an initialized volume. Flink UI is on loopback port `8081` by default; set `FLINK_UI_PORT` if that port is in use. Wait until the UI has a registered TaskManager with a free slot before submitting a job.
+Chờ job `wikipedia-edit-stream-m1-<topic>` có trạng thái `RUNNING`. Với job thử nghiệm cần tắt checkpoint, truyền `CHECKPOINT=0` lúc nộp.
 
-For the **first** Grafana setup on a new local project, generate two passwords and run the following in the same shell. Save them securely for subsequent starts; do not generate replacements for a project that already uses them.
+<a id="3-mo-grafana"></a>
+
+## 3. Mở Grafana
+
+Chỉ sinh hai password dưới đây khi khởi tạo một project mới. Lưu chúng để dùng lại cùng project.
 
 ```sh
 export GRAFANA_CLICKHOUSE_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
@@ -32,42 +52,25 @@ export GRAFANA_ADMIN_PASSWORD="$(python3 -c 'import secrets; print(secrets.token
 make grafana-up
 ```
 
-Open `http://127.0.0.1:3000` or use the port set in `GRAFANA_UI_PORT`. Sign in as `admin` with `GRAFANA_ADMIN_PASSWORD` and open **Vietnamese Wikipedia article edits**. The job submits separately and does not restart the cluster. Keep actual credentials out of Git.
+Mở <http://127.0.0.1:3000> hoặc cổng `GRAFANA_UI_PORT` đã đặt. Đăng nhập bằng `admin` và mở **Vietnamese Wikipedia article edits**. Chọn khoảng UTC đã có KPI. Ảnh minh chứng dùng khoảng `2020-01-02 09:59–10:02 UTC`. [Dashboard](../README.md#dashboard)
 
-Use a distinct `COMPOSE_PROJECT_NAME` for the synthetic demo and live smoke so each has separate Kafka and ClickHouse volumes. Both flows must submit Flink and produce to the same Kafka topic. For live smoke, submit with `make submit TOPIC="$KAFKA_TOPIC"`, then run `make live-smoke` with that same `KAFKA_TOPIC` and an operator-monitored `WIKIMEDIA_CONTACT` (for example, `ops@example.org` for an operations mailbox you control). The corresponding User-Agent example is `wikipedia-edit-stream/1.0 (+https://github.com/DanhTrannn/wikipedia-edit-stream; ops@example.org)`; use a contact you monitor. The live target runs for 120 seconds and returns a retryable failure if it acknowledges no matching edits. Sparse feed activity may produce no closed minutes in that interval; this is not proof of an outage. The duration may exceed 120 seconds by up to one bounded 15-second socket read, plus bounded Kafka ACK wait. There is no resume or backfill guarantee after interruption.
+Trên volume ClickHouse cũ, `make grafana-up` xác thực password hiện có bằng truy vấn đọc với `grafana_reader`. Khi cần đổi, cập nhật tài khoản trong ClickHouse từ phiên quản trị local rồi chạy `make grafana-up` với password mới. Đổi password admin trong Grafana qua phần quản trị của chính Grafana.
 
-## See a point on the dashboard
+## 4. Nạp dữ liệu Wikimedia
 
-To reproduce the sample, set a distinct `COMPOSE_PROJECT_NAME` before starting services, then follow the [synthetic demo in the README](../README.md#run-the-synthetic-demo) in that same shell. Start Grafana in that project with `make grafana-up` after setting its two passwords as above; set `GRAFANA_UI_PORT` first if the default port is busy. In Grafana, select an absolute UTC range around `2020-01-02 10:00`, such as `09:59` to `10:02`. The relative default range will not show historical sample data.
-
-Compare the displayed point to ClickHouse:
-
-```sql
-SELECT window_start, edit_count
-FROM smoke.wiki_metrics_1m FINAL
-WHERE wiki = 'viwiki' AND window_start = '2020-01-02 10:00:00';
-```
-
-The sample returns one point with count `3`; publishing the late event in the fixture does not change it. Use `smoke.wiki_events FINAL` to inspect event IDs and timestamps separately. The `event_time` in that table is the source timestamp, not the time the event reached ClickHouse.
-
-## Troubleshoot an empty dashboard
-
-| What you see | What to check next |
-| --- | --- |
-| The job is missing or not running. | Run `make ps` and `make jobs`. In the Flink UI, check TaskManager registration, free slots, and the job's exception view. A running container does not mean the job is running. |
-| The producer reports an ACK, but the detail row is absent. | Check that the job uses the producer's exact topic. Match the ACK's `event_id` in `smoke.wiki_events FINAL`; if it is still absent, inspect Flink errors and the ClickHouse writer. An ACK does not prove the sink wrote the row. |
-| Event details exist, but SQL shows no finalized row. | Check the target UTC minute and whether later eligible events moved the watermark. For the synthetic `10:00` minute, W must arrive before D. A quiet source can leave a minute open. |
-| SQL has a finalized row, but Grafana is blank. | Check the dashboard's absolute UTC range, then verify the provisioned ClickHouse datasource and its credentials in the same Compose project. Do not switch the dashboard to the detail table. |
-| The live smoke exits with no ACKs. | Check whether it reported a connection or publish error. No matching edits in a bounded run is also possible; retry a bounded run rather than treating an empty minute as zero or proof of an outage. |
-
-## Reuse or stop the environment
-
-For normal development, keep the Flink Session cluster running. Cancel only the old job by its exact ID before submitting an updated job. Keep existing data volumes and their credentials. If an old ClickHouse volume lacks the current schema, apply the missing DDL in an authorized local session or use a fresh project; init scripts do not rerun automatically on existing volumes.
-
-To stop the demo after setting `COMPOSE_PROJECT_NAME` explicitly, remove only that project's containers and keep its data volumes:
+Đặt contact do bạn quản lý sau khi đã nộp job cho `KAFKA_TOPIC`.
 
 ```sh
-docker compose --project-name "${COMPOSE_PROJECT_NAME:?Set the demo project name}" --profile grafana down
+export WIKIMEDIA_CONTACT='operations@example.org'
+make live-smoke
 ```
 
-Do not add `-v` unless you intend to erase that project's data.
+Smoke run có giới hạn 120 giây, cộng thời gian đọc socket hoặc chờ ACK đang diễn ra. Log `Kafka ACK` cho biết Kafka đã nhận bản tin. Nếu hết lượt chạy mà chưa có ACK, kiểm tra log kết nối và khả năng nguồn chưa có lượt phù hợp. [Kiểm tra dữ liệu đầu ra](operations.md#doi-soat-clickhouse)
+
+Để chạy liên tục, bật profile riêng trong cùng project và cùng topic.
+
+```sh
+docker compose --profile producer-service up -d --build producer-service
+```
+
+Service ghi cursor vào volume `producer-cursor`. Khi dùng lại volume, giữ nguyên topic và stream tương ứng với cursor đã lưu.

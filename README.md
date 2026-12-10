@@ -1,160 +1,125 @@
 <div align="center">
-
-# Wikipedia Edit Stream
-
-A local streaming pipeline that counts Vietnamese Wikipedia article edits per finalized UTC minute.
-
-[Getting started](#getting-started) · [Run the demo](#usage) · [Explore the docs](#documentation)
-
+  <h1>Wikipedia Edit Stream</h1>
+  <p>Track the number of observed Vietnamese Wikipedia article edits per finalized UTC minute.</p>
+  <p>
+    <a href="#getting-started">Getting Started</a> ·
+    <a href="#dashboard">Dashboard</a> ·
+    <a href="#documentation">Documentation</a>
+  </p>
 </div>
 
-## Table of Contents
+<details>
+<summary>Table of contents</summary>
 
 - [About the Project](#about-the-project)
+- [Built With](#built-with)
 - [Getting Started](#getting-started)
 - [Usage](#usage)
 - [Project Structure](#project-structure)
 - [Documentation](#documentation)
-- [Roadmap](#roadmap)
+
+</details>
 
 ## About the Project
 
-The project asks one question: how many qualifying edits were observed in each minute? It uses the timestamp in each event, not the time Kafka received it. The local pipeline can use synthetic events or a bounded Wikimedia EventStreams producer.
+Wikipedia Edit Stream is a local pipeline that counts observed Vietnamese Wikipedia article edits per UTC minute. It counts records with `wiki = 'viwiki'`, `namespace = 0`, and `type = 'edit'`. Flink uses the source timestamp to assign edits to a minute and a watermark to decide when to finalize the count.
 
-```text
-Wikimedia SSE / synthetic JSON → Kafka → PyFlink ┬→ ClickHouse: wiki_events
-                                 └→ ClickHouse: wiki_metrics_1m → Grafana
+```mermaid
+flowchart LR
+    SSE["Wikimedia EventStreams"] --> Producer["Python producer"] --> Kafka
+    Kafka --> Flink["PyFlink"]
+    Flink --> Details["ClickHouse · Event details"]
+    Flink --> KPI["ClickHouse · Finalized minute counts"] --> Grafana
 ```
 
 | Component | Role |
 | --- | --- |
-| Apache Kafka | Buffers the five-field JSON events in a local topic. |
-| PyFlink DataStream | Validates records, keeps `viwiki` article edits (`namespace = 0`, `type = edit`), deduplicates by event ID, and counts edits in one-minute UTC windows. |
-| ClickHouse | Stores event details and finalized counts in separate tables. Late events can appear in detail without changing a finalized count. |
-| Grafana | Plots finalized counts using a dedicated ClickHouse account that can read the KPI table but cannot write or read event details. |
+| Python producer | Filters Wikimedia's SSE feed and publishes the five-field event contract to Kafka. The continuous service saves an SSE cursor across restarts. |
+| Kafka | Keeps input records by topic and offset so Flink can recover or replay retained records. |
+| PyFlink | Validates, filters, deduplicates by event ID, and counts in one-minute event-time windows. |
+| ClickHouse | Keeps event details and finalized counts in separate tables. A late edit can appear in detail after its minute's count is finalized. |
+| Grafana | Reads the finalized KPI table using a dedicated reader account. |
 
-### Built With
+## Built With
 
-| Area | Technology |
+| Area | Technologies |
 | --- | --- |
-| Streaming | Apache Kafka, Apache Flink in Session Mode, Python (PyFlink DataStream) |
-| Storage and visualization | ClickHouse, Grafana, ClickHouse datasource plugin |
+| Ingestion | Python 3.12.8, `confluent-kafka` 2.6.1, Apache Kafka 3.8.0 |
+| Stream processing | Apache Flink 1.20.3, PyFlink DataStream, Java 17 |
+| Storage and BI | ClickHouse 24.8.14.39, Grafana 11.6.0, ClickHouse data source plugin 4.8.0 |
 | Local tooling | Docker Compose, GNU Make |
 
 ## Getting Started
 
-Requirements: Docker Engine with Compose, GNU Make, and Python 3. Java and Maven are not required on the host for the current job.
+Run from the repository root with Docker Engine and Compose, GNU Make, and Python 3.
 
-```sh
-make up
-make ps
-```
+1. Choose a Compose project and Kafka topic. Start Kafka, Flink, and ClickHouse.
 
-On a new checkout, `make up` generates a local ClickHouse password if neither an environment value nor `.env` is present. For the first Grafana start on a new local project, set the two passwords below. Save them securely and reuse them on subsequent runs; do not commit them.
+   ```sh
+   export COMPOSE_PROJECT_NAME=wiki-local
+   export KAFKA_TOPIC=wiki-live
+   make up
+   make ps
+   ```
 
-```sh
-export GRAFANA_CLICKHOUSE_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
-export GRAFANA_ADMIN_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
-make grafana-up
-```
+2. In Flink at <http://127.0.0.1:8081>, check that a TaskManager has a free slot. Submit the job and check its status.
 
-| Interface | Default address | What to look for |
-| --- | --- | --- |
-| Flink Web UI | `http://127.0.0.1:8081` | A registered TaskManager with a free slot before job submission. |
-| Grafana | `http://127.0.0.1:3000` | Sign in as `admin` and open **Vietnamese Wikipedia article edits**. |
+   ```sh
+   make submit TOPIC="$KAFKA_TOPIC"
+   make jobs
+   ```
 
-See [Local setup](docs/setup.md) for alternate ports and notes on existing volumes.
+3. Set the Grafana credentials and run `make grafana-up`. Sign in as `admin` at <http://127.0.0.1:3000> and open **Vietnamese Wikipedia article edits**. [First-run credentials and port settings](docs/setup.md#3-mo-grafana)
 
 ## Usage
 
-### Run the synthetic demo
+### Wikimedia ingestion
 
-Run from the repository root, in the same shell as setup. Use a fresh Compose project and volume if repeating this demo; changing only the Kafka topic leaves existing ClickHouse rows in place.
-
-```sh
-TOPIC=wiki-demo
-make submit TOPIC="$TOPIC"
-make jobs
-```
-
-Once the job is `RUNNING`, publish three distinct edits (including C, which is out of order), one duplicate, and an edit in the next minute to advance the watermark:
-
-```sh
-printf '%s\n' \
-  '{"event_id":"A","event_time":"2020-01-02T10:00:05Z","wiki":"viwiki","namespace":0,"type":"edit"}' \
-  '{"event_id":"B","event_time":"2020-01-02T10:00:20Z","wiki":"viwiki","namespace":0,"type":"edit"}' \
-  '{"event_id":"C","event_time":"2020-01-02T10:00:10Z","wiki":"viwiki","namespace":0,"type":"edit"}' \
-  '{"event_id":"A","event_time":"2020-01-02T10:00:05Z","wiki":"viwiki","namespace":0,"type":"edit"}' \
-  '{"event_id":"W","event_time":"2020-01-02T10:01:40Z","wiki":"viwiki","namespace":0,"type":"edit"}' | \
-  docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh \
-    --bootstrap-server kafka:9092 --topic "$TOPIC"
-```
-
-Set Grafana's absolute time range to **2020-01-02 09:59–10:02 UTC**. Check that the point at `10:00 UTC` is `3` and compare it to ClickHouse:
-
-```sh
-docker compose exec -T clickhouse clickhouse-client --user smoke_admin --query \
-  "SELECT window_start, edit_count FROM smoke.wiki_metrics_1m FINAL WHERE wiki = 'viwiki' AND window_start = '2020-01-02 10:00:00'"
-```
-
-Only after the query returns `3`, publish a late edit for that same minute:
-
-```sh
-printf '%s\n' '{"event_id":"D","event_time":"2020-01-02T10:00:50Z","wiki":"viwiki","namespace":0,"type":"edit"}' | \
-  docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh \
-    --bootstrap-server kafka:9092 --topic "$TOPIC"
-```
-
-Wait until D appears in the detail table for that minute:
-
-```sh
-docker compose exec -T clickhouse clickhouse-client --user smoke_admin --query \
-  "SELECT event_id FROM smoke.wiki_events FINAL WHERE wiki = 'viwiki' AND event_time >= '2020-01-02 10:00:00' AND event_time < '2020-01-02 10:01:00' ORDER BY event_id"
-```
-
-The detail query shows `A`, `B`, `C`, and `D`. Grafana and the KPI query still show `3`: D arrived after the window closed. W is visible in detail in the next minute. A minute without a finalized row is not shown as zero. See the [event-by-event walkthrough](docs/data.md#walk-through-one-minute) for why each record is included or excluded.
-
-### Work on the job
-
-Keep the Flink cluster running. Edit `pyflink-job/wiki_edits.py` and submit again without rebuilding the runtime image. Cancel the previous job by its exact ID before replacing it. A regular submission starts with checkpointing disabled. To opt into local checkpoint recovery, submit with `make submit TOPIC=name CHECKPOINT=1`; see [Checkpoint recovery](docs/recovery.md) for the controlled TaskManager restart procedure and its limits.
-
-### Bounded live smoke
-
-Start the stack and submit the Flink job with the same topic first. Set an operator-controlled contact value for Wikimedia's User-Agent, then run the producer for up to 120 seconds:
+Use an operator-managed contact for Wikimedia's User-Agent. The smoke run below uses the same topic as the Flink job.
 
 ```sh
 export WIKIMEDIA_CONTACT='operations@example.org'
-export KAFKA_TOPIC=wiki-live
 make live-smoke
 ```
 
-The producer connects to Wikimedia's recent-change SSE endpoint over TLS, keeps only Vietnamese Wikipedia article edits, and publishes only the five contract fields. It reports each matching event after Kafka acknowledges delivery. The target runs with a 120-second limit, with possible extra time for one bounded socket read and any pending ACK. A zero-ACK run exits nonzero with a retryable message; sparse input can also leave minutes unfinalized. The topic must already exist; use `make submit TOPIC="$KAFKA_TOPIC"` to create it and start Flink, and use the same topic for both commands. Use an operator-managed contact, not personal information. See [troubleshooting](docs/setup.md#troubleshoot-an-empty-dashboard) to distinguish a source, processing, or dashboard issue.
+For continuous ingestion, start the separate `producer-service` profile. Kafka and the Flink job should already be running on the same Compose project and topic.
 
-The M3 live smoke has been exercised with three normalized Wikimedia records through Kafka to ClickHouse; Grafana matched two finalized minutes with count `1` each. This is a bounded observation, not a resume or backfill guarantee. Synthetic and live demonstrations should use distinct `COMPOSE_PROJECT_NAME` values and volumes to keep their data separate.
+```sh
+docker compose --profile producer-service up -d --build producer-service
+```
+
+### Dashboard
+
+Set the dashboard's UTC time range to the period you want to inspect. The panels show finalized edits per minute, their total, the peak minute, and the latest finalized minute in that range.
+
+The screenshot uses synthetic input from January 2, 2020. ClickHouse returned A, B, C, and late event D in detail, while the dashboard and the KPI table both showed **3 edits at 10:00 UTC**. [Event-by-event evidence](docs/data.md#4-doi-soat-mot-phut)
+
+![Grafana shows three finalized edits at 10:00 UTC after late event D appears in ClickHouse detail](docs/images/grafana-after-late-event.png)
+
+### Monitor or recover a job
+
+Use `scripts/flink_status.py` with the exact Job ID to inspect counters, watermark progress, and checkpoints. Checkpoints run every five seconds by default. The recovery guide covers TaskManager restart evidence, savepoint restore, and KPI publication from an isolated replay. [Operations](docs/operations.md) · [Recovery and replay](docs/recovery.md)
 
 ## Project Structure
 
-| Path | Contents |
-| --- | --- |
-| `compose.yaml`, `Makefile` | Local services, startup commands, PyFlink submission, and bounded live smoke. |
-| `producer/` | Bounded Wikimedia SSE to Kafka producer. |
-| `pyflink-job/` | Current Python job and Flink runtime image. |
-| `clickhouse/` | Table initialization, users, and grants. |
-| `grafana/` | Datasource and dashboard provisioning. |
-| `docs/` | Setup, architecture, and data contract. |
-
-The original Java jobs are available in Git history at commit `211284d`.
+```text
+.
+├── producer/       # Wikimedia SSE ingestion to Kafka
+├── pyflink-job/    # Validation, deduplication, windowing, and HTTP writes
+├── clickhouse/     # Table initialization, readiness, and KPI replay
+├── grafana/        # Data source and dashboard provisioning
+├── scripts/        # Flink REST status command
+├── docs/           # Setup, architecture, data contract, and operations
+├── compose.yaml
+└── Makefile
+```
 
 ## Documentation
 
-- [Local setup and troubleshooting](docs/setup.md) — isolate runs, check where data stopped, and preserve volumes.
-- [Pipeline architecture](docs/architecture.md) — service responsibilities, event time, watermark, and replay boundaries.
-- [Data contract and one-minute walkthrough](docs/data.md) — field rules, rejected records, and ClickHouse output keys.
-- [Checkpoint recovery](docs/recovery.md) — reproduce a TaskManager restart and distinguish a restored job from a job that merely restarts.
-
-## Roadmap
-
-- [x] Run the local Kafka → PyFlink → ClickHouse pipeline and verify deduplication and late arrivals with synthetic events.
-- [x] Provision a Grafana dashboard and compare its finalized count with ClickHouse SQL.
-- [x] Add a producer that reads Wikimedia EventStreams and publishes only the normalized fields to Kafka.
-- [x] Optional: verify Flink checkpoint recovery in a controlled TaskManager restart test; see [the local procedure and observed result](docs/recovery.md).
+| Document | Contents |
+| --- | --- |
+| [Architecture](docs/architecture.md) | Service boundaries, event-time processing, storage, and permissions |
+| [Data and KPI](docs/data.md) | Kafka schema, acceptance rules, ClickHouse keys, and screenshot evidence |
+| [Local setup](docs/setup.md) | Environment variables, startup order, Grafana, and Wikimedia ingestion |
+| [Operations](docs/operations.md) | Flink REST checks, SQL verification, troubleshooting, and volumes |
+| [Recovery and replay](docs/recovery.md) | Checkpoints, savepoints, and controlled publication of replayed KPIs |
