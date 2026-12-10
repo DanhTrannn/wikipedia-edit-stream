@@ -4,17 +4,15 @@ Run commands from the repository root. You need Docker with Compose, GNU Make, a
 
 ## Choose an isolated project
 
-Run `make demo` or `make demo-recovery` for the self-contained synthetic runs. Each run assigns its own project and loopback ports. It prints the location of its private credentials file and a stop command scoped to that project. The first run may need to download images and dependencies.
-
-Use a fresh Compose project for each repeatable demo and a different project for live data. Pick unused loopback ports if another project is running. Set these variables before starting services and keep them in the same shell for all commands in that run:
+Use separate Compose projects for local tests and live data. Pick unused loopback ports if another project is running. Export these variables before starting services and keep them in the same shell:
 
 ```sh
-export COMPOSE_PROJECT_NAME=wiki-demo-local
+export COMPOSE_PROJECT_NAME=wiki-local
 export FLINK_UI_PORT=18081
 export GRAFANA_UI_PORT=13000
 ```
 
-These are example values. Use a new project name for a clean rerun: a new Kafka topic alone does not clear ClickHouse. To resume a previous demo, reuse its project name, ports, and credentials.
+Reuse the same project name, ports, and credentials to access existing data. Pick a new project name when you want fresh volumes.
 
 ## Start the session and dashboard
 
@@ -38,13 +36,11 @@ Open `http://127.0.0.1:3000` or use the port set in `GRAFANA_UI_PORT`. Sign in a
 
 On a reused ClickHouse volume, `make grafana-up` verifies the supplied password by querying the KPI table as `grafana_reader`. If you intend to rotate this password, change the ClickHouse account explicitly from a local admin session, then run `make grafana-up` with the matching password. For an existing Grafana database, rotate the Grafana admin password in Grafana itself.
 
-Use a distinct `COMPOSE_PROJECT_NAME` for the synthetic demo and live smoke so each has separate Kafka and ClickHouse volumes. Both flows must submit Flink and produce to the same Kafka topic. For live smoke, submit with `make submit TOPIC="$KAFKA_TOPIC"`, then run `make live-smoke` with that same `KAFKA_TOPIC` and an operator-monitored `WIKIMEDIA_CONTACT` (for example, `ops@example.org` for an operations mailbox you control). The corresponding User-Agent example is `wikipedia-edit-stream/1.0 (+https://github.com/DanhTrannn/wikipedia-edit-stream; ops@example.org)`; use a contact you monitor. The live target runs for 120 seconds and returns a retryable failure if it acknowledges no matching edits. Sparse feed activity may produce no closed minutes in that interval; this is not proof of an outage. The duration may exceed 120 seconds by up to one bounded 15-second socket read, plus bounded Kafka ACK wait. There is no resume or backfill guarantee after interruption.
+For live smoke, submit with `make submit TOPIC="$KAFKA_TOPIC"`, then run `make live-smoke` with that same `KAFKA_TOPIC` and an operator-monitored `WIKIMEDIA_CONTACT`. The live target runs for 120 seconds plus any active socket read or Kafka ACK wait. A zero-ACK run exits with a retryable failure. Sparse feed activity may leave minutes open.
 
-## See a point on the dashboard
+## Compare Grafana with ClickHouse
 
-The [synthetic demo](../README.md#run-the-synthetic-demo) prints a Grafana link with the historical fixture range selected. In a manually configured dashboard, set the absolute UTC range to `2020-01-02 09:59–10:02`.
-
-Compare the displayed point to ClickHouse:
+Choose the same UTC minute in Grafana and ClickHouse. The [dashboard screenshot](../README.md#dashboard) uses the historical fixture at `2020-01-02 10:00 UTC`.
 
 ```sql
 SELECT window_start, edit_count
@@ -52,7 +48,7 @@ FROM smoke.wiki_metrics_1m FINAL
 WHERE wiki = 'viwiki' AND window_start = '2020-01-02 10:00:00';
 ```
 
-The sample returns one point with count `3`; publishing the late event in the fixture does not change it. Use `smoke.wiki_events FINAL` to inspect event IDs and timestamps separately. The `event_time` in that table is the source timestamp, not the time the event reached ClickHouse.
+Use `smoke.wiki_events FINAL` to inspect event IDs and source timestamps separately.
 
 ## Troubleshoot an empty dashboard
 
@@ -69,10 +65,10 @@ The sample returns one point with count `3`; publishing the late event in the fi
 
 For normal development, keep the Flink Session cluster running. Use a savepoint when you intend to resume the state of the old job. Keep existing data volumes and their credentials. ClickHouse health checks verify the tables and authenticate as the writer with two empty inserts. If an old volume lacks the schema or grants, apply the missing DDL in a local admin session or start a separate project. Init scripts run on new volumes.
 
-To stop the demo after setting `COMPOSE_PROJECT_NAME` explicitly, remove only that project's containers and keep its data volumes:
+Stop the selected project while preserving its volumes:
 
 ```sh
-docker compose --project-name "${COMPOSE_PROJECT_NAME:?Set the demo project name}" --profile grafana down
+docker compose --project-name "${COMPOSE_PROJECT_NAME:?Set the project name}" --profile grafana down
 ```
 
 Do not add `-v` unless you intend to erase that project's data.

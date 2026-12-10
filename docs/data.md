@@ -41,7 +41,7 @@ Both tables use `ReplacingMergeTree`. Flink deduplicates input by `event_id`; Cl
 
 ## Walk through one minute
 
-The [synthetic demo](../README.md#run-the-synthetic-demo) sends the records in the order below. Times are UTC on January 2, 2020. The target window includes `10:00:00` and excludes `10:01:00`.
+The recorded fixture used the arrival order below. Times are UTC on January 2, 2020. The target window includes `10:00:00` and excludes `10:01:00`.
 
 | Arrival | Event time | Why it matters |
 | --- | --- | --- |
@@ -50,4 +50,8 @@ The [synthetic demo](../README.md#run-the-synthetic-demo) sends the records in t
 | W | `10:01:40` | Advances the watermark so the target minute can close. W is a valid detail event in the following minute, not part of the `10:00` count. |
 | D, sent after SQL returns `3` | `10:00:50` | Valid but too late for the target KPI. It remains queryable in detail. |
 
-After D, SQL returns detail IDs A/B/C/D for `10:00` but the KPI query and Grafana still return `3`. A missing KPI row means no finalized result is available for that minute, not that there were zero edits. The KPI measures qualifying edits observed by the pipeline, not every edit made on Wikipedia.
+Before D arrived, ClickHouse held A, B, and C and Grafana showed a finalized KPI of `3`.
+
+![Grafana shows a finalized count of three with detail IDs A, B, and C before D arrives](images/grafana-before-late-event.png)
+
+After D, ClickHouse returned A, B, C, and D for `10:00` while the KPI stayed at `3`. A missing KPI row means the pipeline has no finalized result for that minute. [Grafana after D arrived](../README.md#dashboard)

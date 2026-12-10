@@ -13,7 +13,7 @@ Wikimedia SSE → Python producer ─┴→ Kafka → PyFlink
 | --- | --- | --- |
 | Python producer | Filters and normalizes Wikimedia events; publishes only the [five-field contract](data.md#input-contract). | An ACK confirms receipt by Kafka, not ingestion by ClickHouse or finalization in Grafana. |
 | Kafka | Buffers normalized records. Synthetic fixtures bypass the live producer and write directly to Kafka. | Producer and job use the same topic. `make submit` creates the topic if needed. |
-| Flink Session cluster | JobManager coordinates the job; TaskManager runs the operators. The local configuration uses one Kafka partition per demo topic and default parallelism of one. | Check for a registered TaskManager, then check the job and its operators after submission. Editing and resubmitting the mounted Python job does not rebuild or restart the cluster. |
+| Flink Session cluster | JobManager coordinates the job. TaskManager runs the operators. Topics created by `make submit` have one partition, and Flink defaults to parallelism one. | Check for a registered TaskManager, then check the job and its operators after submission. Editing and resubmitting the mounted Python job does not rebuild or restart the cluster. |
 | ClickHouse | Stores event details and finalized minute counts in separate tables. Flink writes individual rows over HTTP. | Query the table that matches the question: accepted events or finalized counts. |
 | Grafana | Plots the finalized KPI with a reader account scoped to the KPI table. | Compare the panel with SQL for the same UTC range. The reader cannot insert or read event details. |
 

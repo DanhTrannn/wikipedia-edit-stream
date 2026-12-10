@@ -3,32 +3,19 @@
 Count Vietnamese Wikipedia article edits per finalized UTC minute. Flink uses the edit timestamp, deduplicates by event ID, and stores finalized counts separately from event details.
 
 ```text
-Wikimedia SSE → Python producer ─┐
-Synthetic demo ──────────────────┴→ Kafka → PyFlink ┬→ ClickHouse event details
-                                                   └→ ClickHouse minute KPIs → Grafana
+Wikimedia SSE → Python producer → Kafka → PyFlink ┬→ ClickHouse event details
+                                                └→ ClickHouse minute KPIs → Grafana
 ```
 
-## Run the synthetic demo
+## Dashboard
 
-From a fresh checkout with Docker Compose, GNU Make, and Python 3:
+The screenshot shows a run with synthetic inputs. ClickHouse returned detail IDs A, B, C, and late event D. The finalized KPI stayed at **3 edits at 10:00 UTC**, and Grafana displayed the same count.
 
-```sh
-make demo
-```
-
-The demo works with no `.env`. It creates an isolated Compose project, assigns local ports, and generates credentials in a private local file. It prints the Grafana URL, the credential file path, and the command to stop that project. The URL selects the fixture's UTC range.
-
-The chart and SQL show **3 edits at 10:00 UTC**. The dashboard also shows a total of 3, the peak minute, and the latest finalized minute in the selected range. When late event D appears in ClickHouse alongside A, B, and C, all four panels keep the same result. An empty finalized range shows no data.
-
-To repeat the scenario with a TaskManager restart while the minute is open:
-
-```sh
-make demo-recovery
-```
-
-The output shows the TaskManager start times, the restored checkpoint ID, and the change in source attempt. Both demos leave their own stack running for inspection.
+![Grafana shows three finalized edits at 10:00 UTC after late event D appears in ClickHouse detail](docs/images/grafana-after-late-event.png)
 
 ## Development and live input
+
+Run from the repository root with Docker Compose, GNU Make, and Python 3.
 
 ```sh
 make up
@@ -56,8 +43,8 @@ docker compose --profile producer-service up -d --build producer-service
 
 | Path | Contents |
 | --- | --- |
-| `compose.yaml`, `Makefile` | Services, startup commands, job submission, and demos |
-| `scripts/` | Synthetic demo and Flink REST status command |
+| `compose.yaml`, `Makefile` | Services, startup commands, and job submission |
+| `scripts/` | Flink REST status command |
 | `producer/`, `pyflink-job/` | Wikimedia ingestion and the streaming job |
 | `clickhouse/`, `grafana/` | Storage, replay publication, and dashboard provisioning |
 
