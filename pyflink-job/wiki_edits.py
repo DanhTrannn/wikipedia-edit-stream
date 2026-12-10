@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 import re
+import time
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -38,6 +39,8 @@ EVENT_TIME = re.compile(
     r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)",
     re.ASCII,
 )
+# Allow small clock differences within the 30-second watermark delay.
+MAX_FUTURE_SKEW_MS = 5_000
 LATE = OutputTag("late-events", Types.PICKLED_BYTE_ARRAY())
 
 
@@ -108,13 +111,17 @@ class ParseEvents(ProcessFunction):
 
 class ScopeFilter(ProcessFunction):
     def open(self, runtime_context):
-        self.filtered = runtime_context.get_metrics_group().counter("filtered_events")
+        metrics = runtime_context.get_metrics_group()
+        self.filtered = metrics.counter("filtered_events")
+        self.future = metrics.counter("future_events")
 
     def process_element(self, event, _context):
-        if event["wiki"] == "viwiki" and event["namespace"] == 0 and event["type"] == "edit":
-            yield event
-        else:
+        if event["wiki"] != "viwiki" or event["namespace"] != 0 or event["type"] != "edit":
             self.filtered.inc()
+        elif event["event_time_ms"] > time.time_ns() // 1_000_000 + MAX_FUTURE_SKEW_MS:
+            self.future.inc()
+        else:
+            yield event
 
 
 class Deduplicate(KeyedProcessFunction):
