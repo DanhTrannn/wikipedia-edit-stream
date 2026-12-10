@@ -35,7 +35,8 @@ FIELDS = {"event_id", "event_time", "wiki", "namespace", "type"}
 TABLES = {"wiki_events", "wiki_metrics_1m"}
 EVENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 EVENT_TIME = re.compile(
-    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\Z"
+    r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)",
+    re.ASCII,
 )
 LATE = OutputTag("late-events", Types.PICKLED_BYTE_ARRAY())
 
@@ -62,11 +63,16 @@ def parse_event(raw):
         wiki, namespace, event_type = event["wiki"], event["namespace"], event["type"]
         if not isinstance(event_id, str) or not EVENT_ID.fullmatch(event_id):
             raise ValueError("invalid event ID")
-        if not isinstance(event_time, str) or not EVENT_TIME.fullmatch(event_time):
+        if not isinstance(event_time, str):
             raise ValueError("invalid event time")
-        parsed_time = datetime.fromisoformat(event_time.replace("Z", "+00:00"))
-        if parsed_time.tzinfo is None:
-            raise ValueError("event time must include a timezone")
+        timestamp = EVENT_TIME.fullmatch(event_time)
+        if not timestamp:
+            raise ValueError("invalid event time")
+        seconds, fraction, offset = timestamp.groups()
+        # Python 3.10 needs exactly three or six fractional digits.
+        milliseconds = (fraction or "")[:3].ljust(3, "0")
+        offset = "+00:00" if offset == "Z" else offset
+        utc_time = datetime.fromisoformat(f"{seconds}.{milliseconds}{offset}").astimezone(timezone.utc)
         if not isinstance(wiki, str) or not wiki.strip():
             raise ValueError("invalid wiki")
         if isinstance(namespace, bool) or not isinstance(namespace, int):
@@ -75,14 +81,10 @@ def parse_event(raw):
             raise ValueError("namespace is out of range")
         if not isinstance(event_type, str) or not event_type.strip():
             raise ValueError("invalid event type")
-        utc_time = parsed_time.astimezone(timezone.utc)
         event_ms = (utc_time - datetime(1970, 1, 1, tzinfo=timezone.utc)) // timedelta(milliseconds=1)
-        utc_ms = datetime.fromtimestamp(event_ms // 1000, timezone.utc).replace(
-            microsecond=(event_ms % 1000) * 1000
-        )
         return {
             "event_id": event_id,
-            "event_time": utc_ms.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+            "event_time": utc_time.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
             "event_time_ms": event_ms,
             "wiki": wiki,
             "namespace": namespace,
