@@ -16,6 +16,7 @@
 - [Getting Started](#getting-started)
 - [Usage](#usage)
 - [Project Structure](#project-structure)
+- [Development checks](#development-checks)
 - [Documentation](#documentation)
 
 </details>
@@ -110,6 +111,17 @@ Use `scripts/flink_status.py` with the exact Job ID to inspect counters, waterma
 └── Makefile
 ```
 
+## Development checks
+
+Run these commands in a Python virtual environment. The unit suite uses synthetic inputs and runs without Docker, Kafka, or Flink.
+
+```sh
+python -m pip install -r requirements-dev.txt
+ruff check producer pyflink-job clickhouse scripts tests/unit
+ruff format --check producer pyflink-job clickhouse scripts tests/unit
+python -m pytest
+```
+
 ## Documentation
 
 | Document | Contents |
@@ -119,3 +131,4 @@ Use `scripts/flink_status.py` with the exact Job ID to inspect counters, waterma
 | [Local setup](docs/setup.md) | Environment variables, startup order, Grafana, and Wikimedia ingestion |
 | [Operations](docs/operations.md) | Flink REST checks, SQL verification, troubleshooting, and volumes |
 | [Recovery and replay](docs/recovery.md) | Checkpoints, savepoints, and controlled publication of replayed KPIs |
+| [Kafka output experiment](docs/kafka-output.md) | Checkpointed Kafka output, ClickHouse catch-up, and consumer lag |

@@ -33,7 +33,7 @@ flowchart LR
 
 1. **Validate and filter.** PyFlink checks the Kafka payload, the edit scope, and the timestamp. When `event_time` leads the stored Kafka record timestamp by more than the configured threshold, which defaults to 15 seconds, the job increments `future_events` and drops the record before deduplication. By default, the broker assigns the record timestamp when it appends the record.
 2. **Deduplicate.** State is keyed by `event_id` and has a processing-time TTL of 24 hours. Repeated IDs with unexpired state are dropped before watermark assignment.
-3. **Assign event time and split the stream.** Flink uses the payload's `event_time` and sets its watermark 30 seconds behind the largest timestamp observed. The detail branch also writes valid late edits. The KPI branch groups edits by wiki and UTC minute.
+3. **Assign event time and split the stream.** Flink uses the payload's `event_time` and sets its watermark 30 seconds behind the largest timestamp observed. A watermark subtask goes idle after one minute without records, so an active subtask can advance the window. The detail branch also writes valid late edits. The KPI branch groups edits by wiki and UTC minute.
 4. **Finalize the window.** When the watermark reaches the end of a window, Flink writes its count. With `allowed_lateness=0`, later edits increment `late_events` and the finalized count stays fixed.
 
 In the verification example, W has timestamp `10:01:40 UTC` and advances the watermark past the end of the `10:00` minute. A quiet source supplies no newer event time to advance the watermark, so its most recent window can remain open. The dashboard displays minutes with finalized KPI rows. [Verification example](data.md#4-verify-one-minute)
@@ -55,7 +55,7 @@ Kafka and ClickHouse use the Compose network. The Flink UI and Grafana bind to t
 
 - **Job recovery.** Flink checkpoints state and Kafka offsets every five seconds. ClickHouse HTTP inserts take place outside the checkpoint transaction. If the server's response is lost, a retry can add another physical row for the same key. [Recovery and replay](recovery.md)
 - **ClickHouse writes.** The writer makes up to eight insert attempts per row for connection errors and transient HTTP errors. Rejected writes report the HTTP status and the ClickHouse error code when available.
-- **SSE reconnection.** The SSE cursor marks the source position, and `event_id` identifies an edit. The service saves its cursor after Kafka acknowledges an eligible edit or after it filters out a frame with a valid cursor. Resuming depends on the saved cursor and the source's retained data.
+- **SSE reconnection.** The SSE cursor marks the source position, and `event_id` identifies an edit. The service advances its in-memory cursor after Kafka acknowledges an eligible edit or after it handles a filtered or rejected frame with a usable cursor. It coalesces disk writes for five seconds while receiving SSE lines and flushes on orderly shutdown. A crash can replay recent frames. Resuming depends on the saved cursor and the source's retained data. [Producer operations](operations.md)
 
 ## 6. Local performance measurements
 

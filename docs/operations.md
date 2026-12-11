@@ -16,6 +16,8 @@ Check that Kafka and ClickHouse are healthy, a TaskManager is registered, and th
 docker compose --profile producer-service logs --tail=80 producer-service
 ```
 
+In continuous mode, the producer logs rejected SSE frames with an error code and the process-local count. The `producer-cursor` volume contains `cursor.dead-letter.jsonl`, which records the error code and observation time. A malformed JSON frame with a usable cursor can be skipped after its dead letter is written. Check the cursor and dead-letter files from the same Compose project.
+
 <a id="kiem-tra-flink"></a>
 
 ## 2. Inspect the job through Flink REST
@@ -71,7 +73,7 @@ docker compose exec -T clickhouse clickhouse-client --user smoke_admin --query \
 | SQL returns a KPI row and Grafana is blank | Check the selected UTC range, the ClickHouse data source, and the `grafana_reader` account. For an existing volume, reuse the original password or follow the rotation instructions. [Grafana setup](setup.md#3-open-grafana) |
 | ClickHouse is unhealthy | Check the initialization logs, both destination tables, and the `flink_writer` password. Initialization scripts run on new volumes. Use a local administrator session for schema or permission changes on an existing volume. |
 | The producer reports an invalid cursor or a stream/topic mismatch | Check the `producer-cursor` volume. Use the project, stream, and topic associated with that cursor. To change topics, use a separate project with its own cursor. |
-| The producer exhausted its restart attempts | Check the logs for HTTP, SSE frame, or cursor errors. Fix the cause and run `docker compose --profile producer-service start producer-service`. |
+| The producer exhausted its restart attempts | Check the logs for HTTP, cursor file, or dead-letter write errors. Fix the cause and run `docker compose --profile producer-service start producer-service`. |
 
 ## 5. Stop the stack and keep its data
 
