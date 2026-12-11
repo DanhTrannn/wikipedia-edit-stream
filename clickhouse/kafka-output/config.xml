@@ -1,0 +1,8 @@
+<clickhouse>
+    <kafka>
+        <consumer>
+            <isolation_level>read_committed</isolation_level>
+            <auto_offset_reset>earliest</auto_offset_reset>
+        </consumer>
+    </kafka>
+</clickhouse>

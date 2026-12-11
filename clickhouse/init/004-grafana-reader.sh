@@ -5,10 +5,7 @@
     password=${GRAFANA_CLICKHOUSE_PASSWORD:-}
     [ -n "$password" ] || exit 0
 
-    case "$password" in
-        *[!0-9a-f]*) echo 'GRAFANA_CLICKHOUSE_PASSWORD must be 64 lowercase hex characters' >&2; exit 2 ;;
-    esac
-    if [ "${#password}" -ne 64 ]; then
+    if ! printf '%s\n' "$password" | sh /opt/wiki/check-password.sh; then
         echo 'GRAFANA_CLICKHOUSE_PASSWORD must be 64 lowercase hex characters' >&2
         exit 2
     fi

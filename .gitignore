@@ -18,9 +18,12 @@ target/
 *.log
 /checkpoints/
 
-# Local-only tests, fixtures, and acceptance evidence
-tests/
+# Legacy local harnesses, fixtures, and acceptance evidence
+/tests/*.py
+/tests/*.sh
 **/src/test/
 /fixtures/
 /evidence/
 /LEARNING_TRACKER.md
+
+./AGENT.md

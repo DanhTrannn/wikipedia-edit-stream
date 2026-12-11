@@ -1,0 +1,10 @@
+[tool.pytest.ini_options]
+testpaths = ["tests/unit"]
+pythonpath = [".", "pyflink-job"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+
+[tool.ruff.lint]
+extend-select = ["E501"]

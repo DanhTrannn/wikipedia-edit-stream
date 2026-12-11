@@ -1,6 +1,6 @@
 # Data and KPI
 
-The implementation spans the [producer](../producer/producer.py), the [PyFlink job](../pyflink-job/wiki_edits.py), the [ClickHouse schema](../clickhouse/init/003-wiki-tables.sql), and the [Grafana queries](../grafana/dashboards/wiki-edits.json).
+The producer creates the Kafka payload, and the PyFlink parser validates it before the operators process it. The ClickHouse schema and Grafana queries define how the results are stored and displayed. [Producer](../producer/producer.py) · [Parser](../pyflink-job/schema.py) · [Flink operators](../pyflink-job/operators.py) · [ClickHouse schema](../clickhouse/init/003-wiki-tables.sql) · [Grafana queries](../grafana/dashboards/wiki-edits.json)
 
 ## 1. Source and Kafka contract
 
@@ -45,11 +45,13 @@ Both tables use `ReplacingMergeTree`. `FINAL` consolidates rows with the same so
 
 Grafana reads finalized counts through `FINAL`. It calculates the total, peak minute, and latest finalized minute over the selected UTC range. If two minutes tie for peak activity, Grafana shows the more recent one. A range without finalized results appears blank.
 
+The Kafka output experiment uses the same detail and KPI row formats in its separate `wiki_kafka` database. Its guide includes SQL queries for those tables. [Kafka output experiment](kafka-output.md)
+
 <a id="4-doi-soat-mot-phut"></a>
 
 ## 4. Verify one minute
 
-The screenshots use synthetic records from January 2, 2020. The table lists those records in arrival order.
+The walkthrough uses synthetic records from January 2, 2020. The table lists those records in arrival order.
 
 | Record | Event time (UTC) | Result |
 | --- | --- | --- |
@@ -58,6 +60,4 @@ The screenshots use synthetic records from January 2, 2020. The table lists thos
 | W | `10:01:40` | The watermark moves past the end of the `10:00` minute, which finalizes at `3`. W belongs to the next minute. |
 | D, sent after verifying the KPI is `3` | `10:00:50` | D appears in the detail table. The KPI for `10:00` remains `3`. |
 
-![Before D arrives, ClickHouse contains A, B, and C, and Grafana shows a count of 3](images/grafana-before-late-event.png)
-
-After D arrives, a detail query for the minute returns A, B, C, and D. [Grafana after D arrives](../README.md#dashboard)
+After D arrives, a detail query for the minute returns A, B, C, and D. [Grafana and SQL walkthrough](../README.md#dashboard)

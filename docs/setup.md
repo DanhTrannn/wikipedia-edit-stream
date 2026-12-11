@@ -21,11 +21,11 @@ export KAFKA_TOPIC=wiki-live
 | `GRAFANA_UI_PORT` | `3000` | Loopback port for Grafana. |
 | `GRAFANA_CLICKHOUSE_PASSWORD` | 64 lowercase hexadecimal characters | Password for the `grafana_reader` data source account. |
 | `GRAFANA_ADMIN_PASSWORD` | Set when initializing Grafana | Password for the Grafana `admin` account. |
-| `KAFKA_TOPIC` | `wiki-events` in the producer | The producer's destination topic. Pass the same value to `make submit TOPIC=...`. |
+| `KAFKA_TOPIC` | `wiki-events` in the producer | The producer's destination topic. Pass the same value to `./scripts/submit.sh --topic`. |
 | `FUTURE_EVENT_SKEW_SECONDS` | `15`, integer from `0` to `30` | How many seconds the event time can lead the Kafka record timestamp. Set it before `make up` and submit the job again to apply a change. |
 | `WIKIMEDIA_CONTACT` | An email address or URL you manage | Contact information for the Wikimedia producer's User-Agent. |
 
-When reusing volumes, keep the original Compose project name and passwords. Keep `.env` and secrets on the host.
+When reusing volumes, keep the original Compose project name and passwords. Keep `.env` and secrets on the host. The ClickHouse writer and Grafana reader passwords use the same 64-character lowercase hexadecimal validator at startup. [Password validator](../clickhouse/check-password.sh)
 
 If you change `FUTURE_EVENT_SKEW_SECONDS` while a job is running, create a savepoint before updating the JobManager environment. Use the same threshold for replay comparisons. [Stop and resume with a savepoint](recovery.md#3-stop-and-resume-with-a-savepoint)
 
@@ -33,19 +33,19 @@ If you change `FUTURE_EVENT_SKEW_SECONDS` while a job is running, create a savep
 
 ```sh
 make up
-make ps
+docker compose ps
 ```
 
-`make up` builds the Flink image shared by the JobManager and TaskManager. ClickHouse becomes healthy after the readiness probe can read both destination tables and authenticate two empty inserts as the writer. Open <http://127.0.0.1:8081> or the configured `FLINK_UI_PORT` and check that a TaskManager is registered with a free slot.
+`make up` builds the Flink image shared by the JobManager and TaskManager and waits for Flink REST to respond. ClickHouse becomes healthy after the readiness probe can read both destination tables and authenticate two empty inserts as the writer. Open <http://127.0.0.1:8081> or the configured `FLINK_UI_PORT` and check that a TaskManager is registered with a free slot.
 
 New ClickHouse volumes initialize two tables in the `smoke` database, `wiki_events` and `wiki_metrics_1m`. Reusing a volume preserves any existing `smoke.events` and `smoke.flink_events` tables.
 
 ```sh
-make submit TOPIC="$KAFKA_TOPIC"
-make jobs
+./scripts/submit.sh --topic "$KAFKA_TOPIC"
+docker compose exec -T jobmanager flink list
 ```
 
-Wait for the `wikipedia-edit-stream-m1-<topic>` job to show `RUNNING`. For a test job with checkpointing disabled, pass `CHECKPOINT=0` at submission.
+Wait for the `wikipedia-edit-stream-m1-<topic>` job to show `RUNNING`. The submit script sends the schema, operators, and sink modules to Flink with `-pyfs` so the TaskManager can import them. For a test with checkpointing disabled, pass `--no-checkpoint` at submission. To try Kafka output with checkpointing enabled, start a dedicated Compose project and submit with `--kafka-output`. [Kafka output setup](kafka-output.md#run-in-a-separate-compose-project)
 
 <a id="3-mo-grafana"></a>
 
@@ -59,7 +59,7 @@ export GRAFANA_ADMIN_PASSWORD="$(python3 -c 'import secrets; print(secrets.token
 make grafana-up
 ```
 
-Open <http://127.0.0.1:3000> or the configured `GRAFANA_UI_PORT`. Sign in as `admin` and open **Vietnamese Wikipedia article edits**. Select a UTC range with finalized KPI rows. The screenshot uses `2020-01-02 09:59–10:02 UTC`. [Dashboard](../README.md#dashboard)
+Open <http://127.0.0.1:3000> or the configured `GRAFANA_UI_PORT`. Sign in as `admin` and open **Vietnamese Wikipedia article edits**. Select a UTC range with finalized KPI rows. The walkthrough uses `2020-01-02 09:59–10:02 UTC`. [Dashboard](../README.md#dashboard)
 
 With an existing ClickHouse volume, `make grafana-up` verifies the supplied password by running a read query as `grafana_reader`. To rotate it, update the ClickHouse account in a local administrator session, then run `make grafana-up` with the new password. Change the Grafana admin password through Grafana's administration interface.
 
@@ -69,7 +69,7 @@ Set a contact you manage after submitting a job for `KAFKA_TOPIC`.
 
 ```sh
 export WIKIMEDIA_CONTACT='operations@example.org'
-make live-smoke
+docker compose --profile producer run --rm --build producer --duration 120 --require-ack
 ```
 
 The smoke run lasts up to 120 seconds, plus any socket read or acknowledgment wait already in progress. A `Kafka ACK` log entry confirms that Kafka received a record. If the run ends without an acknowledgment, check the connection logs and whether Wikimedia emitted any eligible edits during the run. [Verify results in ClickHouse](operations.md#3-verify-results-in-clickhouse)
@@ -80,4 +80,4 @@ For continuous ingestion, enable the producer service profile in the same projec
 docker compose --profile producer-service up -d --build producer-service
 ```
 
-The service saves its SSE cursor in the `producer-cursor` volume. Docker attempts up to five restarts if the producer exits with an error. If the error recurs, check the logs and container status. Reuse the volume with the topic and stream associated with the saved cursor. [Troubleshooting](operations.md#4-troubleshooting)
+The service groups cursor writes into five-second intervals while receiving SSE lines and flushes pending progress at orderly shutdown. The `producer-cursor` volume also stores a metadata-only dead-letter file. Docker attempts up to five restarts if the producer exits with an error. Reuse the volume with the topic and stream associated with the saved cursor. [Producer logs and dead letters](operations.md#1-quick-checks) · [Troubleshooting](operations.md#4-troubleshooting)

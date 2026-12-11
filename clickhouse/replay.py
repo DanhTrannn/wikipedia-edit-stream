@@ -17,13 +17,23 @@ MAIN = "smoke.wiki_metrics_1m"
 
 
 def compose(*args):
-    return subprocess.run(["docker", "compose", *args], cwd=ROOT, check=True,
-                          stdout=subprocess.PIPE, text=True).stdout.strip()
+    return subprocess.run(
+        ["docker", "compose", *args], cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True
+    ).stdout.strip()
 
 
 def sql(query):
-    return compose("exec", "-T", "clickhouse", "clickhouse-client", "--user",
-                   "default", "--multiquery", "--query", query)
+    return compose(
+        "exec",
+        "-T",
+        "clickhouse",
+        "clickhouse-client",
+        "--user",
+        "default",
+        "--multiquery",
+        "--query",
+        query,
+    )
 
 
 def utc_minute(value):
@@ -36,7 +46,10 @@ def utc_minute(value):
 
 def require_no_writer():
     if compose("ps", "--status", "running", "-q", "taskmanager"):
-        raise ValueError("Stop the active job with a savepoint, then stop this project's TaskManager before publishing")
+        raise ValueError(
+            "Stop the active job with a savepoint, "
+            "then stop this project's TaskManager before publishing"
+        )
 
 
 def publish(database, job_id, finalized_minutes):
@@ -47,12 +60,19 @@ def publish(database, job_id, finalized_minutes):
     with lock_path.open("a") as lock:
         flock(lock, LOCK_EX | LOCK_NB)
         require_no_writer()
-        job = json.loads(compose("exec", "-T", "jobmanager", "curl", "-fsS",
-                                 f"http://127.0.0.1:8081/jobs/{job_id}"))
-        if job["state"] != "FINISHED" or not job["name"].startswith(f"wikipedia-edit-replay:{database}:"):
+        job = json.loads(
+            compose(
+                "exec", "-T", "jobmanager", "curl", "-fsS", f"http://127.0.0.1:8081/jobs/{job_id}"
+            )
+        )
+        if job["state"] != "FINISHED" or not job["name"].startswith(
+            f"wikipedia-edit-replay:{database}:"
+        ):
             raise ValueError("Supply the FINISHED Flink job ID for this replay database")
         if sql(f"SELECT count() FROM ({finalized_minutes})") == "0":
-            raise ValueError("The interval contains no replay windows closed before the input ended")
+            raise ValueError(
+                "The interval contains no replay windows closed before the input ended"
+            )
         backup = f"smoke.wiki_metrics_before_{uuid4().hex}"
         sql(f"""
             CREATE TABLE {backup} AS {MAIN};
@@ -98,15 +118,18 @@ def main():
         )
     """
     if args.action == "compare":
-        print(sql(f"""
+        print(
+            sql(f"""
             WITH main AS (SELECT wiki, window_start, edit_count FROM {MAIN} FINAL WHERE {interval}),
                  replay AS ({finalized_minutes})
             SELECT coalesce(main.wiki, replay.wiki) AS wiki,
                    coalesce(main.window_start, replay.window_start) AS window_start,
                    main.edit_count AS main_count, replay.edit_count AS replay_count
-            FROM main FULL OUTER JOIN replay ON main.wiki = replay.wiki AND main.window_start = replay.window_start
+            FROM main FULL OUTER JOIN replay
+              ON main.wiki = replay.wiki AND main.window_start = replay.window_start
             ORDER BY wiki, window_start SETTINGS join_use_nulls = 1 FORMAT TSVWithNames
-        """))
+        """)
+        )
         return
     if not args.job_id or not re.fullmatch(r"[0-9a-f]{32}", args.job_id):
         parser.error("publish requires the FINISHED replay --job-id")

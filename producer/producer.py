@@ -1,6 +1,12 @@
+from __future__ import annotations
+
 import argparse
+from collections.abc import Callable, Iterable, Iterator
+from datetime import datetime, timezone
 from fcntl import LOCK_EX, LOCK_NB, flock
+from http.client import IncompleteRead
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -10,19 +16,27 @@ import sys
 import tempfile
 import threading
 import time
+from typing import TYPE_CHECKING, TypeGuard
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+
+if TYPE_CHECKING:
+    from confluent_kafka import Producer
 
 STREAM_URL = "https://stream.wikimedia.org/v2/stream/recentchange"
 EVENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+CURSOR_FLUSH_SECONDS = 5
+LOGGER = logging.getLogger(__name__)
 
 
 class KafkaPublishError(Exception):
     pass
 
 
-def iter_sse_frames(lines, should_stop=lambda: False):
+def iter_sse_frames(
+    lines: Iterable[str | bytes],
+    should_stop: Callable[[], bool] = lambda: False,
+) -> Iterator[tuple[str | None, str]]:
     data = []
     cursor = None
     for line in lines:
@@ -42,12 +56,17 @@ def iter_sse_frames(lines, should_stop=lambda: False):
             cursor = line[3:].removeprefix(" ")
 
 
-def valid_cursor(cursor):
-    return (isinstance(cursor, str) and bool(cursor) and cursor.isprintable()
-            and not cursor[0].isspace() and "\ufffd" not in cursor)
+def valid_cursor(cursor: object) -> TypeGuard[str]:
+    return (
+        isinstance(cursor, str)
+        and bool(cursor)
+        and cursor.isprintable()
+        and not cursor[0].isspace()
+        and "\ufffd" not in cursor
+    )
 
 
-def load_cursor(path, stream, topic):
+def load_cursor(path: Path, stream: str, topic: str) -> str | None:
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -61,11 +80,12 @@ def load_cursor(path, stream, topic):
     return state["id"]
 
 
-def save_cursor(path, stream, topic, cursor):
+def save_cursor(path: Path, stream: str, topic: str, cursor: str) -> None:
     temporary = None
     try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
-                                         prefix=path.name + ".", delete=False) as output:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, prefix=path.name + ".", delete=False
+        ) as output:
             temporary = Path(output.name)
             json.dump({"stream": stream, "topic": topic, "id": cursor}, output)
             output.flush()
@@ -81,7 +101,40 @@ def save_cursor(path, stream, topic, cursor):
             temporary.unlink(missing_ok=True)
 
 
-def normalize_event(event):
+class Cursor:
+    def __init__(self, path: Path, stream: str, topic: str):
+        self.path = path
+        self.stream = stream
+        self.topic = topic
+        self.saved = self.latest = load_cursor(path, stream, topic)
+        self.flush_at = time.monotonic() + CURSOR_FLUSH_SECONDS
+
+    def flush(self, *, force: bool = False) -> None:
+        if self.latest is None or self.latest == self.saved:
+            return
+        if not force and time.monotonic() < self.flush_at:
+            return
+        try:
+            save_cursor(self.path, self.stream, self.topic, self.latest)
+        except OSError:
+            raise RuntimeError("Could not persist SSE cursor") from None
+        self.saved = self.latest
+        self.flush_at = time.monotonic() + CURSOR_FLUSH_SECONDS
+
+    def reject(self, reason: str, frame_cursor: str | None) -> None:
+        entry = {"error_code": reason, "observed_at": datetime.now(timezone.utc).isoformat()}
+        try:
+            with self.path.with_suffix(".dead-letter.jsonl").open("a", encoding="utf-8") as output:
+                output.write(json.dumps(entry) + "\n")
+                output.flush()
+                os.fsync(output.fileno())
+        except OSError:
+            raise RuntimeError("Could not persist SSE dead letter") from None
+        if valid_cursor(frame_cursor):
+            self.latest = frame_cursor
+
+
+def normalize_event(event: object) -> dict[str, str | int] | None:
     if not isinstance(event, dict):
         return None
     wiki, namespace, event_type = event.get("wiki"), event.get("namespace"), event.get("type")
@@ -97,21 +150,30 @@ def normalize_event(event):
     if type(timestamp) is not int or timestamp < 0:
         return None
     try:
-        event_time = datetime.fromtimestamp(timestamp, timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        utc_time = datetime.fromtimestamp(timestamp, timezone.utc).isoformat(timespec="seconds")
     except (OverflowError, OSError, ValueError):
         return None
-    return dict(event_id=event_id, event_time=event_time, wiki=wiki,
-                namespace=namespace, type=event_type)
+    return dict(
+        event_id=event_id,
+        event_time=utc_time.replace("+00:00", "Z"),
+        wiki=wiki,
+        namespace=namespace,
+        type=event_type,
+    )
 
 
-def publish_with_ack(producer, topic, record, timeout):
+def publish_with_ack(
+    producer: Producer, topic: str, record: dict[str, str | int], timeout: float
+) -> None:
     result = {"done": False, "error": None}
 
     def delivered(error, _message):
         result["error"] = error
         result["done"] = True
 
-    producer.produce(topic, json.dumps(record, separators=(",", ":")).encode(), on_delivery=delivered)
+    producer.produce(
+        topic, json.dumps(record, separators=(",", ":")).encode(), on_delivery=delivered
+    )
     deadline = time.monotonic() + timeout
     while not result["done"]:
         remaining = deadline - time.monotonic()
@@ -122,101 +184,172 @@ def publish_with_ack(producer, topic, record, timeout):
         raise KafkaPublishError("Kafka delivery failed before ACK")
 
 
-def run(args, stop):
+def handle_frame(
+    producer: Producer,
+    args: argparse.Namespace,
+    cursor: Cursor | None,
+    frame_cursor: str | None,
+    payload: str,
+    timeout: Callable[[float], float],
+) -> tuple[int, str | None]:
+    if payload == "[DONE]":
+        return 0, None
+    try:
+        record = normalize_event(json.loads(payload))
+    except (ValueError, RecursionError):
+        return 0, "invalid_json"
+    if (
+        cursor
+        and (frame_cursor is not None or record is not None)
+        and not valid_cursor(frame_cursor)
+    ):
+        return 0, "invalid_cursor"
+    if record is not None:
+        try:
+            publish_with_ack(producer, args.topic, record, timeout(args.ack_timeout))
+        except Exception as error:
+            raise KafkaPublishError(
+                "Kafka publish failed; delivery outcome may be ambiguous"
+            ) from error
+        LOGGER.info(
+            "Kafka ACK: event_id=%s event_time=%s", record["event_id"], record["event_time"]
+        )
+    if cursor and frame_cursor is not None:
+        cursor.latest = frame_cursor
+    return int(record is not None), None
+
+
+def run(args: argparse.Namespace, stop: threading.Event) -> int:
     from confluent_kafka import Producer
 
     contact = os.environ.get("WIKIMEDIA_CONTACT", "").strip()
     if not contact or "\n" in contact or "\r" in contact:
-        raise ValueError("Set WIKIMEDIA_CONTACT to an operator-configured contact for the User-Agent")
-    user_agent = f"wikipedia-edit-stream/1.0 (+https://github.com/DanhTrannn/wikipedia-edit-stream; {contact})"
+        raise ValueError(
+            "Set WIKIMEDIA_CONTACT to an operator-configured contact for the User-Agent"
+        )
+    user_agent = (
+        "wikipedia-edit-stream/1.0 "
+        f"(+https://github.com/DanhTrannn/wikipedia-edit-stream; {contact})"
+    )
     stream_url = args.stream_url
-    cursor_file = args.cursor_file
-    cursor = load_cursor(cursor_file, stream_url, args.topic) if cursor_file else None
-    producer = Producer({"bootstrap.servers": args.bootstrap_servers, "enable.idempotence": False,
-                         "acks": "all", "message.timeout.ms": 15000})
+    cursor = Cursor(args.cursor_file, stream_url, args.topic) if args.cursor_file else None
+    producer = Producer(
+        {
+            "bootstrap.servers": args.bootstrap_servers,
+            "enable.idempotence": False,
+            "acks": "all",
+            "message.timeout.ms": 15000,
+        }
+    )
     deadline = time.monotonic() + args.duration if args.duration else math.inf
 
-    def should_stop():
+    def should_stop() -> bool:
+        if cursor:
+            cursor.flush()
         return stop.is_set() or time.monotonic() >= deadline
 
-    def timeout(limit):
+    def timeout(limit: float) -> float:
         return min(limit, max(0.1, deadline - time.monotonic()))
 
     published = 0
+    rejected = 0
     backoff = 1.0
-    while not should_stop():
-        headers = {"Accept": "text/event-stream", "User-Agent": user_agent}
-        if cursor is not None:
-            headers["Last-Event-ID"] = cursor.encode("utf-8")
-        request = urllib.request.Request(stream_url, headers=headers)
-        try:
-            with urllib.request.urlopen(request, timeout=timeout(15.0)) as response:
-                for frame_cursor, payload in iter_sse_frames(response, should_stop):
-                    if should_stop():
-                        break
-                    if payload == "[DONE]":
-                        continue
-                    try:
-                        record = normalize_event(json.loads(payload))
-                    except (ValueError, TypeError):
-                        if cursor_file:
-                            raise ValueError("SSE frame contains invalid JSON") from None
-                        continue
-                    has_cursor = frame_cursor is not None
-                    if cursor_file and (has_cursor or record is not None) and not valid_cursor(frame_cursor):
-                        raise ValueError("SSE frame has no usable cursor")
-                    if record is not None:
-                        try:
-                            publish_with_ack(producer, args.topic, record, timeout(args.ack_timeout))
-                        except Exception as error:
-                            raise KafkaPublishError("Kafka publish failed; delivery outcome may be ambiguous") from error
-                        published += 1
-                        print(f"Kafka ACK: event_id={record['event_id']} event_time={record['event_time']}", flush=True)
-                    if cursor_file and has_cursor:
-                        try:
-                            save_cursor(cursor_file, stream_url, args.topic, frame_cursor)
-                        except OSError:
-                            raise RuntimeError("Could not persist SSE cursor") from None
-                        cursor = frame_cursor
-                    backoff = 1.0
-                    if args.max_events and published >= args.max_events:
-                        return published
-        except KafkaPublishError:
-            if not cursor_file:
-                raise
-            print(f"Kafka delivery uncertain; reconnecting from saved cursor in {backoff:g}s", file=sys.stderr, flush=True)
-        except urllib.error.HTTPError as error:
-            error.close()
-            if 400 <= error.code < 500 and error.code not in {408, 429}:
-                raise RuntimeError(f"SSE connection rejected (HTTP {error.code})") from None
-            if not stop.is_set():
-                print(f"SSE HTTP {error.code}; reconnecting in {backoff:g}s", file=sys.stderr, flush=True)
-        except OSError as error:
-            if not stop.is_set():
-                print(f"SSE connection ended ({type(error).__name__}); reconnecting in {backoff:g}s", file=sys.stderr, flush=True)
-        if stop.wait(min(backoff, max(0, deadline - time.monotonic()))):
-            break
-        backoff = min(backoff * 2, 30.0)
-    return published
+    try:
+        while not should_stop():
+            headers = {"Accept": "text/event-stream", "User-Agent": user_agent}
+            if cursor and cursor.latest is not None:
+                headers["Last-Event-ID"] = cursor.latest.encode("utf-8")
+            request = urllib.request.Request(stream_url, headers=headers)
+            try:
+                with urllib.request.urlopen(request, timeout=timeout(15.0)) as response:
+                    for frame_cursor, payload in iter_sse_frames(response, should_stop):
+                        count, error_code = handle_frame(
+                            producer,
+                            args,
+                            cursor,
+                            frame_cursor,
+                            payload,
+                            timeout,
+                        )
+                        if error_code:
+                            if cursor:
+                                cursor.reject(error_code, frame_cursor)
+                            rejected += 1
+                            LOGGER.warning(
+                                "SSE frame dropped: code=%s rejected_frames=%d",
+                                error_code,
+                                rejected,
+                            )
+                        published += count
+                        backoff = 1.0
+                        if args.max_events and published >= args.max_events:
+                            return published
+            except KafkaPublishError:
+                if not cursor:
+                    raise
+                LOGGER.warning("Kafka delivery uncertain; reconnecting in %gs", backoff)
+            except urllib.error.HTTPError as error:
+                error.close()
+                if 400 <= error.code < 500 and error.code not in {408, 429}:
+                    raise RuntimeError(f"SSE connection rejected (HTTP {error.code})") from None
+                if not stop.is_set():
+                    LOGGER.warning("SSE HTTP %d; reconnecting in %gs", error.code, backoff)
+            except (OSError, IncompleteRead) as error:
+                if not stop.is_set():
+                    LOGGER.warning(
+                        "SSE connection ended (%s); reconnecting in %gs",
+                        type(error).__name__,
+                        backoff,
+                    )
+            if not should_stop():
+                stop.wait(min(backoff, max(0, deadline - time.monotonic())))
+            backoff = min(backoff * 2, 30.0)
+        return published
+    finally:
+        if cursor:
+            cursor.flush(force=True)
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Forward normalized Vietnamese Wikipedia edits to Kafka")
-    parser.add_argument("--bootstrap-servers", default=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092"))
+def main() -> int:
+    stdout = logging.StreamHandler(sys.stdout)
+    stdout.addFilter(lambda record: record.levelno == logging.INFO)
+    stderr = logging.StreamHandler()
+    stderr.setLevel(logging.WARNING)
+    logging.basicConfig(level=logging.INFO, format="%(message)s", handlers=[stdout, stderr])
+    parser = argparse.ArgumentParser(
+        description="Forward normalized Vietnamese Wikipedia edits to Kafka"
+    )
+    parser.add_argument(
+        "--bootstrap-servers", default=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
+    )
     parser.add_argument("--topic", default=os.getenv("KAFKA_TOPIC", "wiki-events"))
     parser.add_argument("--stream-url", default=STREAM_URL)
-    parser.add_argument("--cursor-file", type=Path, help="Run continuously with a durable SSE cursor")
+    parser.add_argument(
+        "--cursor-file", type=Path, help="Run continuously with a durable SSE cursor"
+    )
     parser.add_argument("--duration", type=float, default=0, help="Stop after this many seconds")
-    parser.add_argument("--max-events", type=int, default=0, help="Stop after this many acknowledged matching edits")
+    parser.add_argument(
+        "--max-events", type=int, default=0, help="Stop after this many acknowledged matching edits"
+    )
     parser.add_argument("--ack-timeout", type=float, default=10)
-    parser.add_argument("--require-ack", action="store_true", help="Fail if no matching edits receive Kafka ACKs")
+    parser.add_argument(
+        "--require-ack", action="store_true", help="Fail if no matching edits receive Kafka ACKs"
+    )
     args = parser.parse_args()
-    if not math.isfinite(args.duration) or not math.isfinite(args.ack_timeout) or args.duration < 0 or args.max_events < 0 or args.ack_timeout <= 0:
+    if (
+        not math.isfinite(args.duration)
+        or not math.isfinite(args.ack_timeout)
+        or args.duration < 0
+        or args.max_events < 0
+        or args.ack_timeout <= 0
+    ):
         parser.error("duration and max-events must be nonnegative; ack-timeout must be positive")
     if args.cursor_file and (args.duration or args.max_events or args.require_ack):
         parser.error("--cursor-file is for the continuous service")
     if not args.cursor_file and not args.duration and not args.max_events:
-        parser.error("provide --duration or --max-events, or use --cursor-file for the continuous service")
+        parser.error(
+            "provide --duration or --max-events, or use --cursor-file for the continuous service"
+        )
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda _signum, _frame: stop.set())
     signal.signal(signal.SIGINT, lambda _signum, _frame: stop.set())
@@ -228,11 +361,11 @@ def main():
         else:
             count = run(args, stop)
     except Exception as error:
-        print(f"Producer failed: {error}", file=sys.stderr)
+        LOGGER.error("Producer failed: %s", error)
         return 1
-    print(f"Stopped cleanly; acknowledged matching edits={count}", flush=True)
+    LOGGER.info("Stopped cleanly; acknowledged matching edits=%d", count)
     if args.require_ack and count == 0:
-        print("No matching edits were acknowledged; retryable: the feed may simply have been idle during this window", file=sys.stderr, flush=True)
+        LOGGER.error("No matching edits were acknowledged; retryable: the feed may have been idle")
         return 1
     return 0
 

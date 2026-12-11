@@ -16,6 +16,7 @@
 - [Getting Started](#getting-started)
 - [Usage](#usage)
 - [Project Structure](#project-structure)
+- [Development checks](#development-checks)
 - [Documentation](#documentation)
 
 </details>
@@ -53,14 +54,13 @@ Run from the repository root with Docker Engine and Compose, GNU Make, and Pytho
    export COMPOSE_PROJECT_NAME=wiki-local
    export KAFKA_TOPIC=wiki-live
    make up
-   make ps
+   docker compose ps
    ```
 
-2. In Flink at <http://127.0.0.1:8081>, check that a TaskManager has a free slot. Submit the job and check its status.
+2. In Flink at <http://127.0.0.1:8081>, check that a TaskManager has a free slot. Submit the job, then open **Running Jobs** to see its status and operators.
 
    ```sh
-   make submit TOPIC="$KAFKA_TOPIC"
-   make jobs
+   ./scripts/submit.sh --topic "$KAFKA_TOPIC"
    ```
 
    ![Job submission in the terminal, followed by the Running Jobs table and operator graph in Flink](docs/images/flink-job-submission.gif)
@@ -75,7 +75,7 @@ Use an operator-managed contact for Wikimedia's User-Agent. The smoke run below 
 
 ```sh
 export WIKIMEDIA_CONTACT='operations@example.org'
-make live-smoke
+docker compose --profile producer run --rm --build producer --duration 120 --require-ack
 ```
 
 For continuous ingestion, start the separate `producer-service` profile. Kafka and the Flink job should already be running on the same Compose project and topic.
@@ -88,7 +88,7 @@ docker compose --profile producer-service up -d --build producer-service
 
 Set the dashboard's UTC time range to the period you want to inspect. The panels show finalized edits per minute, their total, the peak minute, and the latest finalized minute in that range.
 
-The walkthrough uses synthetic input from January 2, 2020. Open the dashboard, inspect the finalized point, and compare it with the ClickHouse detail rows. The late edit D appears alongside A, B, and C in ClickHouse, and Grafana still shows **3 edits at 10:00 UTC**. [Event-by-event evidence](docs/data.md#4-verify-one-minute) · [Dashboard screenshot](docs/images/grafana-after-late-event.png)
+The walkthrough uses synthetic input from January 2, 2020. Open the dashboard, inspect the finalized point, and compare it with the ClickHouse detail rows. The late edit D appears alongside A, B, and C in ClickHouse, and Grafana still shows **3 edits at 10:00 UTC**. [Event-by-event evidence](docs/data.md#4-verify-one-minute)
 
 ![Grafana shows three finalized edits at 10:00 UTC before and after late edit D appears in ClickHouse](docs/images/grafana-kpi-verification.gif)
 
@@ -104,10 +104,21 @@ Use `scripts/flink_status.py` with the exact Job ID to inspect counters, waterma
 ├── pyflink-job/    # Validation, deduplication, windowing, and HTTP writes
 ├── clickhouse/     # Table initialization, readiness, and KPI replay
 ├── grafana/        # Data source and dashboard provisioning
-├── scripts/        # Flink REST status command
+├── scripts/        # PyFlink submission and REST status commands
 ├── docs/           # Setup, architecture, data contract, and operations
 ├── compose.yaml
 └── Makefile
+```
+
+## Development checks
+
+Run these commands in a Python virtual environment. The unit suite uses synthetic inputs and runs without Docker, Kafka, or Flink.
+
+```sh
+python -m pip install -r requirements-dev.txt
+ruff check producer pyflink-job clickhouse scripts tests/unit
+ruff format --check producer pyflink-job clickhouse scripts tests/unit
+python -m pytest
 ```
 
 ## Documentation
@@ -115,7 +126,8 @@ Use `scripts/flink_status.py` with the exact Job ID to inspect counters, waterma
 | Document | Contents |
 | --- | --- |
 | [Architecture](docs/architecture.md) | Service boundaries, event-time processing, storage, and permissions |
-| [Data and KPI](docs/data.md) | Kafka schema, acceptance rules, ClickHouse keys, and screenshot evidence |
+| [Data and KPI](docs/data.md) | Kafka schema, acceptance rules, ClickHouse keys, and the verification fixture |
 | [Local setup](docs/setup.md) | Environment variables, startup order, Grafana, and Wikimedia ingestion |
 | [Operations](docs/operations.md) | Flink REST checks, SQL verification, troubleshooting, and volumes |
 | [Recovery and replay](docs/recovery.md) | Checkpoints, savepoints, and controlled publication of replayed KPIs |
+| [Kafka output experiment](docs/kafka-output.md) | Checkpointed Kafka output, ClickHouse catch-up, and consumer lag |
