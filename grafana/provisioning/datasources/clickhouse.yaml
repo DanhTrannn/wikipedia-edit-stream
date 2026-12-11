@@ -11,7 +11,7 @@ datasources:
       host: clickhouse
       port: 8123
       protocol: http
-      defaultDatabase: smoke
+      defaultDatabase: wiki
       username: grafana_reader
     secureJsonData:
       password: $GRAFANA_CLICKHOUSE_PASSWORD

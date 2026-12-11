@@ -1,4 +1,4 @@
-CREATE TABLE IF NOT EXISTS smoke.wiki_events
+CREATE TABLE IF NOT EXISTS wiki.wiki_events
 (
     event_id String,
     event_time DateTime64(3, 'UTC'),
@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS smoke.wiki_events
 ENGINE = ReplacingMergeTree
 ORDER BY (wiki, event_time, event_id);
 
-CREATE TABLE IF NOT EXISTS smoke.wiki_metrics_1m
+CREATE TABLE IF NOT EXISTS wiki.wiki_metrics_1m
 (
     wiki LowCardinality(String),
     window_start DateTime64(3, 'UTC'),
@@ -18,5 +18,5 @@ CREATE TABLE IF NOT EXISTS smoke.wiki_metrics_1m
 ENGINE = ReplacingMergeTree
 ORDER BY (wiki, window_start);
 
-GRANT INSERT ON smoke.wiki_events TO flink_writer;
-GRANT INSERT ON smoke.wiki_metrics_1m TO flink_writer;
+GRANT INSERT ON wiki.wiki_events TO flink_writer;
+GRANT INSERT ON wiki.wiki_metrics_1m TO flink_writer;

@@ -48,6 +48,8 @@ Wikipedia Edit Stream is a local pipeline that counts observed Vietnamese Wikipe
 
 Run from the repository root with Docker Engine and Compose, GNU Make, and Python 3.
 
+If your project already has a ClickHouse volume with the former database name, follow the [upgrade guide](docs/setup.md#upgrade-an-existing-volume) first.
+
 1. Choose a Compose project and Kafka topic. Start Kafka, Flink, and ClickHouse.
 
    ```sh

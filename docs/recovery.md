@@ -14,9 +14,9 @@ The streaming job normally creates an `EXACTLY_ONCE` checkpoint every five secon
 
 ## 2. TaskManager restart evidence
 
-In the local test, the TaskManager was stopped and started after Flink wrote a checkpoint with A in an open window. The container's `StartedAt` changed. Flink restored checkpoint `2` under the same Job ID, and the source attempt advanced from `0` to `1`.
+In the local test, the TaskManager was stopped and started after Flink wrote checkpoint `3` with A in an open window. The container's `StartedAt` changed. Flink restored checkpoint `3` under the same Job ID, and the source attempt advanced from `0` to `1`.
 
-![The Flink Checkpoints page shows checkpoint 2 restored and the source attempt advancing from 0 to 1](images/flink-restored-checkpoint.png)
+![The Flink Checkpoints page shows the running Wikipedia edit job after it restored a checkpoint](images/flink-restored-checkpoint.png)
 
 After restore, the source reported `numRecordsOut=0` across three samples taken before new input arrived. Resending A incremented `duplicate_events` to `1`, confirming that deduplication state was restored. After sending B, C, W, and late edit D, the detail query for the minute returned A, B, C, and D, and the finalized KPI remained `3`. [Grafana walkthrough](../README.md#dashboard)
 

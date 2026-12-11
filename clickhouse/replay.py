@@ -13,7 +13,7 @@ from uuid import uuid4
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MAIN = "smoke.wiki_metrics_1m"
+MAIN = "wiki.wiki_metrics_1m"
 
 
 def compose(*args):
@@ -73,7 +73,7 @@ def publish(database, job_id, finalized_minutes):
             raise ValueError(
                 "The interval contains no replay windows closed before the input ended"
             )
-        backup = f"smoke.wiki_metrics_before_{uuid4().hex}"
+        backup = f"wiki.wiki_metrics_before_{uuid4().hex}"
         sql(f"""
             CREATE TABLE {backup} AS {MAIN};
             INSERT INTO {backup}
@@ -101,7 +101,7 @@ def main():
     if args.action == "prepare":
         sql(f"""
             CREATE DATABASE {database};
-            CREATE TABLE {database}.wiki_events AS smoke.wiki_events;
+            CREATE TABLE {database}.wiki_events AS wiki.wiki_events;
             CREATE TABLE {database}.wiki_metrics_1m AS {MAIN};
             GRANT INSERT ON {database}.wiki_events TO flink_writer;
             GRANT INSERT ON {database}.wiki_metrics_1m TO flink_writer;

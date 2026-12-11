@@ -55,7 +55,7 @@ def add_kafka_output(stream, table: str, bootstrap: str, input_topic: str) -> No
 
 
 class WriteRows(MapFunction):
-    def __init__(self, table, database="smoke"):
+    def __init__(self, table, database="wiki"):
         if table not in TABLES:
             raise ValueError("unknown ClickHouse table")
         self.table = table

@@ -39,7 +39,7 @@
           "editorType": "sql",
           "queryType": "table",
           "format": 0,
-          "rawSql": "SELECT sum(edit_count) AS total_edits FROM smoke.wiki_metrics_1m FINAL WHERE wiki = 'viwiki' AND $__timeFilter_ms(window_start) HAVING count() > 0"
+          "rawSql": "SELECT sum(edit_count) AS total_edits FROM wiki.wiki_metrics_1m FINAL WHERE wiki = 'viwiki' AND $__timeFilter_ms(window_start) HAVING count() > 0"
         }
       ],
       "options": {
@@ -85,7 +85,7 @@
           "editorType": "sql",
           "queryType": "table",
           "format": 0,
-          "rawSql": "SELECT formatDateTime(window_start, '%H:%i UTC · %Y-%m-%d') AS minute_utc, edit_count FROM smoke.wiki_metrics_1m FINAL WHERE wiki = 'viwiki' AND $__timeFilter_ms(window_start) ORDER BY edit_count DESC, window_start DESC LIMIT 1"
+          "rawSql": "SELECT formatDateTime(window_start, '%H:%i UTC · %Y-%m-%d') AS minute_utc, edit_count FROM wiki.wiki_metrics_1m FINAL WHERE wiki = 'viwiki' AND $__timeFilter_ms(window_start) ORDER BY edit_count DESC, window_start DESC LIMIT 1"
         }
       ]
     },
@@ -119,7 +119,7 @@
           "editorType": "sql",
           "queryType": "table",
           "format": 0,
-          "rawSql": "SELECT formatDateTime(max(window_start), '%H:%i UTC · %Y-%m-%d') AS latest_minute FROM smoke.wiki_metrics_1m FINAL WHERE wiki = 'viwiki' AND $__timeFilter_ms(window_start) HAVING count() > 0"
+          "rawSql": "SELECT formatDateTime(max(window_start), '%H:%i UTC · %Y-%m-%d') AS latest_minute FROM wiki.wiki_metrics_1m FINAL WHERE wiki = 'viwiki' AND $__timeFilter_ms(window_start) HAVING count() > 0"
         }
       ],
       "options": {
@@ -169,7 +169,7 @@
           "editorType": "sql",
           "queryType": "timeseries",
           "format": 1,
-          "rawSql": "SELECT window_start AS time, edit_count FROM smoke.wiki_metrics_1m FINAL WHERE wiki = 'viwiki' AND $__timeFilter_ms(window_start) ORDER BY time"
+          "rawSql": "SELECT window_start AS time, edit_count FROM wiki.wiki_metrics_1m FINAL WHERE wiki = 'viwiki' AND $__timeFilter_ms(window_start) ORDER BY time"
         }
       ]
     }

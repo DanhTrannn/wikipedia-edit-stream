@@ -1,6 +1,6 @@
 # Kafka output experiment
 
-This optional path sends edit details and finalized minute counts from Flink to two Kafka topics. ClickHouse reads them through Kafka Engine tables and materialized views into the separate `wiki_kafka` database. The regular submission writes via HTTP to `smoke`.
+This optional path sends edit details and finalized minute counts from Flink to two Kafka topics. ClickHouse reads them through Kafka Engine tables and materialized views into the separate `wiki_kafka` database. The regular submission writes via HTTP to `wiki`.
 
 ```mermaid
 flowchart LR
@@ -32,10 +32,10 @@ The script creates the output topics and prepares the ClickHouse tables before l
 Inspect the persisted tables and the two consumer groups.
 
 ```sh
-docker compose exec -T clickhouse clickhouse-client --user smoke_admin --query \
+docker compose exec -T clickhouse clickhouse-client --user wiki_admin --query \
   'SELECT event_id, event_time FROM wiki_kafka.wiki_events FINAL ORDER BY event_time'
 
-docker compose exec -T clickhouse clickhouse-client --user smoke_admin --query \
+docker compose exec -T clickhouse clickhouse-client --user wiki_admin --query \
   'SELECT window_start, edit_count FROM wiki_kafka.wiki_metrics_1m FINAL ORDER BY window_start'
 
 docker compose exec -T kafka /opt/kafka/bin/kafka-consumer-groups.sh \

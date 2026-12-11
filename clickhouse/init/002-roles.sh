@@ -9,10 +9,10 @@ fi
 
 password_hash=$(printf '%s' "$password" | sha256sum | cut -d ' ' -f 1)
 if ! clickhouse-client --multiquery >/dev/null 2>&1 <<SQL
-CREATE DATABASE IF NOT EXISTS smoke;
-CREATE USER IF NOT EXISTS smoke_admin HOST LOCAL;
-GRANT ALL ON smoke.* TO smoke_admin;
-GRANT SYSTEM MERGES ON *.* TO smoke_admin;
+CREATE DATABASE IF NOT EXISTS wiki;
+CREATE USER IF NOT EXISTS wiki_admin HOST LOCAL;
+GRANT ALL ON wiki.* TO wiki_admin;
+GRANT SYSTEM MERGES ON *.* TO wiki_admin;
 CREATE USER IF NOT EXISTS flink_writer IDENTIFIED WITH sha256_hash BY '$password_hash';
 SQL
 then

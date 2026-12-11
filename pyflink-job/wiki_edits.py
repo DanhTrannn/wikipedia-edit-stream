@@ -49,18 +49,17 @@ def main() -> None:
         parser.error(
             "replay database must be named replay_<lowercase letters, digits, or underscores>"
         )
-    database = replay or "smoke"
-    job_name = (
-        f"wikipedia-edit-stream-m1-{topic}"
-        if replay is None
-        else f"wikipedia-edit-replay:{database}:{topic}"
-    )
+    database = replay or "wiki"
+    job_name = f"wikipedia-edit-stream-{topic}"
+    group_id = f"wikipedia-edit-stream-m1-{topic}"
+    if replay is not None:
+        job_name = group_id = f"wikipedia-edit-replay:{database}:{topic}"
     bootstrap = os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
     source = (
         KafkaSource.builder()
         .set_bootstrap_servers(bootstrap)
         .set_topics(topic)
-        .set_group_id(job_name)
+        .set_group_id(group_id)
         .set_starting_offsets(KafkaOffsetsInitializer.earliest())
         .set_value_only_deserializer(SimpleStringSchema())
     )

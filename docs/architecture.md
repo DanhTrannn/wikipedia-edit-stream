@@ -46,7 +46,7 @@ In the verification example, W has timestamp `10:01:40 UTC` and advances the wat
 | --- | --- |
 | `flink_writer` | The TaskManager writes to the destination tables. The writer reads its password from a Compose secret at initialization. |
 | `grafana_reader` | Reads the ClickHouse KPI table. Grafana's separate admin account is used to sign in to the UI. |
-| `smoke_admin` | Local ClickHouse account for SQL verification. |
+| `wiki_admin` | Local ClickHouse account for SQL verification. |
 | Named volumes | `kafka-data` stores topics, `clickhouse-data` stores data and accounts, `flink-checkpoints` stores state, and `producer-cursor` stores the SSE service cursor. |
 
 Kafka and ClickHouse use the Compose network. The Flink UI and Grafana bind to the host's loopback interface. Use separate Compose projects to isolate live data from synthetic test runs. [Local setup](setup.md)

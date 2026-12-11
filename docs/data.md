@@ -36,8 +36,8 @@ The broker uses `LogAppendTime` for new records by default. Older records keep t
 
 | Table | What one row represents | Sorting key |
 | --- | --- | --- |
-| `smoke.wiki_events` | One valid in-scope edit. The type of `event_time` is `DateTime64(3, 'UTC')`. | `(wiki, event_time, event_id)` |
-| `smoke.wiki_metrics_1m` | The `edit_count` for one finalized UTC minute. `window_start` marks the start of that minute. | `(wiki, window_start)` |
+| `wiki.wiki_events` | One valid in-scope edit. The type of `event_time` is `DateTime64(3, 'UTC')`. | `(wiki, event_time, event_id)` |
+| `wiki.wiki_metrics_1m` | The `edit_count` for one finalized UTC minute. `window_start` marks the start of that minute. | `(wiki, window_start)` |
 
 The window `[10:00:00, 10:01:00)` includes edits from `10:00:00` up to, but excluding, `10:01:00`. Flink counts valid, unique edits that reach the window before it closes. Detail rows can appear while the minute is still open.
 

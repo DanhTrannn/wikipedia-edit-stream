@@ -50,15 +50,15 @@ Add `--watch` to keep sampling. The script prints `ALERT future_events` to stder
 A `Kafka ACK` log entry confirms that Kafka received the record. Query the detail table with the logged `event_id` to check the next stage. The example uses A from the verification fixture. [Fixture](data.md#4-verify-one-minute)
 
 ```sh
-docker compose exec -T clickhouse clickhouse-client --user smoke_admin --query \
-  "SELECT event_id, event_time FROM smoke.wiki_events FINAL WHERE event_id = 'A'"
+docker compose exec -T clickhouse clickhouse-client --user wiki_admin --query \
+  "SELECT event_id, event_time FROM wiki.wiki_events FINAL WHERE event_id = 'A'"
 ```
 
 Compare Grafana and the KPI table over the same UTC range. The dashboard screenshot shows a count of `3` at `10:00 UTC` on January 2, 2020.
 
 ```sh
-docker compose exec -T clickhouse clickhouse-client --user smoke_admin --query \
-  "SELECT window_start, edit_count FROM smoke.wiki_metrics_1m FINAL
+docker compose exec -T clickhouse clickhouse-client --user wiki_admin --query \
+  "SELECT window_start, edit_count FROM wiki.wiki_metrics_1m FINAL
    WHERE wiki = 'viwiki' AND window_start = '2020-01-02 10:00:00'"
 ```
 

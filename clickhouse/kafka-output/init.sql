@@ -1,7 +1,7 @@
 CREATE DATABASE IF NOT EXISTS wiki_kafka;
 
-CREATE TABLE IF NOT EXISTS wiki_kafka.wiki_events AS smoke.wiki_events;
-CREATE TABLE IF NOT EXISTS wiki_kafka.wiki_metrics_1m AS smoke.wiki_metrics_1m;
+CREATE TABLE IF NOT EXISTS wiki_kafka.wiki_events AS wiki.wiki_events;
+CREATE TABLE IF NOT EXISTS wiki_kafka.wiki_metrics_1m AS wiki.wiki_metrics_1m;
 
 CREATE TABLE IF NOT EXISTS wiki_kafka.kafka_events AS wiki_kafka.wiki_events
 ENGINE = Kafka
@@ -27,5 +27,5 @@ SELECT event_id, event_time, wiki, namespace, type FROM wiki_kafka.kafka_events;
 CREATE MATERIALIZED VIEW IF NOT EXISTS wiki_kafka.consume_minutes TO wiki_kafka.wiki_metrics_1m AS
 SELECT wiki, window_start, edit_count FROM wiki_kafka.kafka_minutes;
 
-GRANT SELECT ON wiki_kafka.wiki_events TO smoke_admin;
-GRANT SELECT ON wiki_kafka.wiki_metrics_1m TO smoke_admin;
+GRANT SELECT ON wiki_kafka.wiki_events TO wiki_admin;
+GRANT SELECT ON wiki_kafka.wiki_metrics_1m TO wiki_admin;

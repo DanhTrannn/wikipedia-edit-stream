@@ -29,6 +29,38 @@ When reusing volumes, keep the original Compose project name and passwords. Keep
 
 If you change `FUTURE_EVENT_SKEW_SECONDS` while a job is running, create a savepoint before updating the JobManager environment. Use the same threshold for replay comparisons. [Stop and resume with a savepoint](recovery.md#3-stop-and-resume-with-a-savepoint)
 
+### Upgrade an existing volume
+
+The ClickHouse database is now `wiki`, and Flink displays the live job as `wikipedia-edit-stream-<topic>`. Keep the original Compose project, credentials, and Kafka topic. If the old job is running, stop it with a savepoint and keep the returned path. Use the same output mode when restoring. [Stop and resume with a savepoint](recovery.md#3-stop-and-resume-with-a-savepoint)
+
+1. Stop the TaskManager and any external writers to the old database. Start ClickHouse on its existing volume, then verify that only `smoke` exists and its engine is `Atomic`.
+
+   ```sh
+   docker compose stop taskmanager
+   docker compose up -d clickhouse
+   docker compose exec -T clickhouse clickhouse-client --query \
+     "SELECT name, engine FROM system.databases WHERE name IN ('smoke', 'wiki')"
+   ```
+
+   If both databases exist, reconcile their contents before continuing. A fresh volume or a volume already using `wiki` can skip the rename.
+
+2. Prepare the new grants and rename the database in place. This keeps table UUIDs and includes any legacy tables and replay backups in that database.
+
+   ```sh
+   docker compose exec -T clickhouse clickhouse-client --multiquery <<'SQL'
+   CREATE USER IF NOT EXISTS wiki_admin HOST LOCAL;
+   GRANT ALL ON wiki.* TO wiki_admin;
+   GRANT SYSTEM MERGES ON *.* TO wiki_admin;
+   GRANT INSERT ON wiki.wiki_events TO flink_writer;
+   GRANT INSERT ON wiki.wiki_metrics_1m TO flink_writer;
+   RENAME DATABASE smoke TO wiki;
+   SQL
+   ```
+
+3. Run `make up` and resume from the savepoint with the original topic. Run `make grafana-up` with the existing Grafana credentials to apply the new reader grant and dashboard configuration. The Flink operator UIDs and Kafka consumer group IDs are preserved.
+
+To roll back, take a new savepoint, stop the TaskManager and other writers, and run `RENAME DATABASE wiki TO smoke` through the same ClickHouse client. Start the previous revision in the same Compose project and restore that savepoint. The previous database grants are retained. [ClickHouse RENAME DATABASE](https://github.com/ClickHouse/ClickHouse/blob/v24.8.14.39-lts/docs/en/sql-reference/statements/rename.md#rename-database)
+
 ## 2. Start Kafka, Flink, and ClickHouse
 
 ```sh
@@ -38,14 +70,14 @@ docker compose ps
 
 `make up` builds the Flink image shared by the JobManager and TaskManager and waits for Flink REST to respond. ClickHouse becomes healthy after the readiness probe can read both destination tables and authenticate two empty inserts as the writer. Open <http://127.0.0.1:8081> or the configured `FLINK_UI_PORT` and check that a TaskManager is registered with a free slot.
 
-New ClickHouse volumes initialize two tables in the `smoke` database, `wiki_events` and `wiki_metrics_1m`. Reusing a volume preserves any existing `smoke.events` and `smoke.flink_events` tables.
+New ClickHouse volumes initialize two tables in the `wiki` database, `wiki_events` and `wiki_metrics_1m`.
 
 ```sh
 ./scripts/submit.sh --topic "$KAFKA_TOPIC"
 docker compose exec -T jobmanager flink list
 ```
 
-Wait for the `wikipedia-edit-stream-m1-<topic>` job to show `RUNNING`. The submit script sends the schema, operators, and sink modules to Flink with `-pyfs` so the TaskManager can import them. For a test with checkpointing disabled, pass `--no-checkpoint` at submission. To try Kafka output with checkpointing enabled, start a dedicated Compose project and submit with `--kafka-output`. [Kafka output setup](kafka-output.md#run-in-a-separate-compose-project)
+Wait for the `wikipedia-edit-stream-<topic>` job to show `RUNNING`. The submit script sends the schema, operators, and sink modules to Flink with `-pyfs` so the TaskManager can import them. For a test with checkpointing disabled, pass `--no-checkpoint` at submission. To try Kafka output with checkpointing enabled, start a dedicated Compose project and submit with `--kafka-output`. [Kafka output setup](kafka-output.md#run-in-a-separate-compose-project)
 
 <a id="3-mo-grafana"></a>
 
