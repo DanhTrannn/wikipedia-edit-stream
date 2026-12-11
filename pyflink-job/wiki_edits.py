@@ -22,7 +22,6 @@ from operators import (
     ParseEvents,
     ScopeFilter,
 )
-from schema import parse_event as parse_event
 from sink import OUTPUT_TOPICS, WriteRows, add_discarding_sink, add_kafka_output
 
 WATERMARK_DELAY_SECONDS = 30
