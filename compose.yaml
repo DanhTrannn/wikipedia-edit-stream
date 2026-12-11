@@ -103,6 +103,7 @@ services:
       - ./clickhouse/init:/docker-entrypoint-initdb.d:ro
       - ./clickhouse/users.d/00-default-loopback.xml:/etc/clickhouse-server/users.d/zz-default-loopback.xml:ro
       - ./clickhouse/ready.sh:/opt/wiki/clickhouse-ready.sh:ro
+      - ./clickhouse/check-password.sh:/opt/wiki/check-password.sh:ro
     healthcheck:
       test: [CMD-SHELL, "/bin/sh /opt/wiki/clickhouse-ready.sh"]
       interval: 5s

@@ -2,13 +2,7 @@
 set -eu
 
 password=${FLINK_WRITER_PASSWORD:?FLINK_WRITER_PASSWORD must be set}
-case "$password" in
-  *[!0-9a-f]*|'')
-    echo "FLINK_WRITER_PASSWORD must contain exactly 64 lowercase hexadecimal characters" >&2
-    exit 1
-    ;;
-esac
-if [ "${#password}" -ne 64 ]; then
+if ! printf '%s\n' "$password" | sh /opt/wiki/check-password.sh; then
   echo "FLINK_WRITER_PASSWORD must contain exactly 64 lowercase hexadecimal characters" >&2
   exit 1
 fi

@@ -27,7 +27,7 @@ PYFLINK_FILES := $(PYFLINK_DIR)/schema.py,$(PYFLINK_DIR)/operators.py,$(PYFLINK_
 
 override define CHECK_CLICKHOUSE_DOTENV
 from pathlib import Path
-import re
+import subprocess
 import sys
 
 prefix = "CLICKHOUSE_PASSWORD="
@@ -38,7 +38,9 @@ if password is None:
     sys.exit(2)
 if len(password) >= 2 and password[0] == password[-1] and password[0] in ("'", '"'):
     password = password[1:-1]
-if not re.fullmatch(r"[0-9a-f]{64}", password):
+if "\0" in password or subprocess.run(
+    ["sh", "clickhouse/check-password.sh"], input=password + "\n", text=True
+).returncode:
     print("CLICKHOUSE_PASSWORD in .env is invalid; expected 64 lowercase hex characters", file=sys.stderr)
     sys.exit(2)
 endef
@@ -60,8 +62,7 @@ help:
 
 up:
 	if [ -n "$${CLICKHOUSE_PASSWORD:-}" ]; then
-	  case "$$CLICKHOUSE_PASSWORD" in *[!0-9a-f]*) echo 'CLICKHOUSE_PASSWORD must be 64 lowercase hex characters' >&2; exit 2;; esac
-	  [ "$${#CLICKHOUSE_PASSWORD}" -eq 64 ] || { echo 'CLICKHOUSE_PASSWORD must be 64 lowercase hex characters' >&2; exit 2; }
+	  printf '%s\n' "$$CLICKHOUSE_PASSWORD" | sh clickhouse/check-password.sh || { echo 'CLICKHOUSE_PASSWORD must be 64 lowercase hex characters' >&2; exit 2; }
 	elif [ ! -e .env ]; then
 	  umask 077
 	  password=$$(python3 -c 'import secrets; print(secrets.token_hex(32))')
@@ -93,8 +94,7 @@ savepoint-stop:
 grafana-up:
 	@: "$${GRAFANA_CLICKHOUSE_PASSWORD:?Export GRAFANA_CLICKHOUSE_PASSWORD}"
 	: "$${GRAFANA_ADMIN_PASSWORD:?Export GRAFANA_ADMIN_PASSWORD}"
-	case "$$GRAFANA_CLICKHOUSE_PASSWORD" in *[!0-9a-f]*) echo 'GRAFANA_CLICKHOUSE_PASSWORD must be 64 lowercase hex characters' >&2; exit 2;; esac
-	[ "$${#GRAFANA_CLICKHOUSE_PASSWORD}" -eq 64 ] || { echo 'GRAFANA_CLICKHOUSE_PASSWORD must be 64 lowercase hex characters' >&2; exit 2; }
+	printf '%s\n' "$$GRAFANA_CLICKHOUSE_PASSWORD" | sh clickhouse/check-password.sh || { echo 'GRAFANA_CLICKHOUSE_PASSWORD must be 64 lowercase hex characters' >&2; exit 2; }
 	docker compose exec -T -e GRAFANA_CLICKHOUSE_PASSWORD clickhouse sh /docker-entrypoint-initdb.d/004-grafana-reader.sh
 	docker compose --profile grafana up -d --no-deps --build --wait grafana
 
