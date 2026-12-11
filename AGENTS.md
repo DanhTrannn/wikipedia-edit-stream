@@ -1,438 +1,232 @@
 # AGENTS.md
 
-Quy tắc cho repository `wikipedia-edit-stream`. Phần quy tắc riêng của đồ án bên dưới được ưu tiên khi có khác biệt với các quy ước chung trong file này.
+Quy tắc cho repository `wikipedia-edit-stream`. Quy tắc riêng của đồ án được ưu tiên nếu có xung đột với quy tắc chung.
 
-## Quy tắc riêng — Wikipedia Edit Stream
+## 1. Quy tắc riêng — Wikipedia Edit Stream
 
-### Phạm vi và dữ liệu
+### 1.1. Phạm vi và dữ liệu
 
-- MVP chạy local bằng Docker Compose: Wikimedia SSE → Python → Kafka → Flink (PyFlink/DataStream) → ClickHouse → Grafana. Chỉ làm một KPI: số lượt sửa bài Wikipedia tiếng Việt theo phút UTC đã chốt. Lọc `wiki = 'viwiki'`, `namespace = 0`, `type = 'edit'`; không tính tạo trang hoặc trang thảo luận.
-- Dùng thời điểm sự kiện, không dùng giờ nhận Kafka. Không tạo ID thay cho ID nguồn bị thiếu. Loại trùng theo `event_id`; bản tin hợp lệ đến sau khi cửa sổ đóng vẫn vào bảng chi tiết nhưng không sửa KPI đã chốt. Không hiển thị phút chưa chốt thành 0. Dashboard đọc bảng KPI đã chốt, không đếm lại từ bảng chi tiết.
-- Chỉ gửi các trường đã chốt (`event_id`, `event_time`, `wiki`, `namespace`, `type`) vào Kafka. Không ghi payload gốc, tên người dùng, IP, bình luận hoặc secret vào Kafka, log hay Git. Không load test nguồn Wikimedia công cộng.
+- MVP chạy local bằng Docker Compose: Wikimedia SSE → Python → Kafka → Flink (PyFlink/DataStream) → ClickHouse → Grafana.
+- Chỉ triển khai một KPI: số lượt sửa bài Wikipedia tiếng Việt theo phút UTC đã chốt. Lọc `wiki = 'viwiki'`, `namespace = 0`, `type = 'edit'`; không tính tạo trang hoặc trang thảo luận.
+- Sử dụng event time, không dùng giờ nhận Kafka. Không tự tạo ID khi thiếu ID nguồn. Deduplicate theo `event_id`.
+- Event hợp lệ đến sau khi cửa sổ đóng vẫn được ghi vào bảng chi tiết nhưng không thay đổi KPI đã chốt.
+- Không hiển thị phút chưa chốt thành 0. Dashboard đọc bảng KPI đã chốt, không tính lại từ bảng chi tiết.
+- Kafka chỉ nhận `event_id`, `event_time`, `wiki`, `namespace`, `type`.
+- Không ghi payload gốc, username, IP, bình luận hoặc secret vào Kafka, log hay Git. Không load test nguồn Wikimedia công cộng.
 
-### Thứ tự thực hiện và định nghĩa hoàn thành
+### 1.2. Milestone và tiêu chí hoàn thành
 
-- Làm từng mốc M0 → M1 → M2 → M3. M0: ghi một bản tin từ Kafka qua Flink vào ClickHouse, xác nhận ID và UTC; gửi lại rồi kiểm `FINAL` chỉ trả một dòng logic. Pin phiên bản image, Java và connector sau khi thử tương thích; không dùng tag `latest`. M1: kiểm bản tin lỗi, ngoài phạm vi, trùng, sai thứ tự và đến muộn; chỉ gửi bản tin late sau khi xác nhận cửa sổ đã chốt. M2: đối chiếu một biểu đồ Grafana với SQL. M3: nối nguồn thật, tách khỏi fixture, theo dấu một bản tin và đối chiếu một phút đã chốt giữa Grafana và SQL.
-- M0–M3 là phạm vi bàn giao. M4 (một ca khởi động lại TaskManager và khôi phục từ checkpoint) chỉ làm khi M3 đã đạt và còn thời gian. Không mở rộng sang benchmark, HA, cảnh báo hoặc exactly-once toàn tuyến nếu chưa được yêu cầu.
-- Không đánh dấu mốc hoàn thành chỉ vì container chạy, có code hoặc có ảnh. Ghi rõ lệnh đã chạy, kết quả quan sát được và điều gì chưa kiểm. Dùng môi trường/tài nguyên thử riêng; không xóa volume dữ liệu để làm lại khi chưa được phép.
+Thực hiện tuần tự M0 → M1 → M2 → M3.
 
-### Phân công và Git
+| Mốc | Tiêu chí nghiệm thu |
+|---|---|
+| M0 | Ghi một event từ Kafka qua Flink vào ClickHouse; xác nhận ID và UTC. Gửi lại event và kiểm tra `FINAL` chỉ trả một dòng logic. Pin phiên bản image, Java và connector sau khi xác minh tương thích; không dùng tag `latest`. |
+| M1 | Kiểm tra event lỗi, ngoài phạm vi, trùng, sai thứ tự và đến muộn. Chỉ gửi late event sau khi xác nhận cửa sổ đã chốt. |
+| M2 | Đối chiếu một biểu đồ Grafana với kết quả SQL. |
+| M3 | Kết nối nguồn thật, tách khỏi fixture; theo dấu một event và đối chiếu một phút đã chốt giữa Grafana và SQL. |
+| M4 | Khởi động lại TaskManager và xác minh khôi phục từ checkpoint. Chỉ thực hiện nếu M3 đã đạt và còn thời gian. |
 
-- GPT Plus (Codex CLI) hoặc `agy` viết code, viết và chạy test. Hermes giao phạm vi, yêu cầu worker đọc file này, review diff và kiểm bằng chứng. Nếu chưa đạt, Hermes gửi lại cho worker sửa và chạy lại, không tự viết code hoặc test thay.
-- Mỗi commit có một mục đích, dùng Conventional Commits. M0 chia phần hạ tầng và phần đường ghi; không dùng `git add .`, `git add -A` hoặc `git add -f`. So danh sách staged với phạm vi trước khi commit. Worker không tự commit, push, merge hoặc reset; chỉ thực hiện thao tác Git có thay đổi khi người dùng đã yêu cầu.
-- Giữ plan, checklist, biên bản nghiệm thu, log chạy, ảnh và dữ liệu thật ngoài Git. Chỉ đưa unit test dùng dữ liệu tổng hợp trong `tests/unit/` lên Git. README chỉ mô tả chức năng và cách chạy đã có; không chép plan hay kết quả chưa kiểm vào README.
-- Sau mỗi commit triển khai, cập nhật `LEARNING_TRACKER.md` ở local: kiến thức cần học, file nên đọc, bài tự kiểm và giới hạn của kết quả đã xác minh. Không stage file này và không đánh dấu hộ phần người dùng đã học.
+- Phạm vi bàn giao là M0–M3. Không mở rộng sang benchmark, HA, cảnh báo hoặc exactly-once toàn tuyến nếu chưa được yêu cầu.
+- Không đánh dấu hoàn thành chỉ vì có code, container chạy hoặc có ảnh.
+- Ghi rõ lệnh đã chạy, kết quả quan sát được và nội dung chưa xác minh.
+- Sử dụng môi trường/tài nguyên thử riêng. Không xóa volume dữ liệu khi chưa được phép.
 
-## 0. Trước khi viết code
+### 1.3. Phân công Agent
 
-- Đọc `README.md`, cấu trúc thư mục và code hiện tại trước khi triển khai.
-- Xác định chính xác vấn đề và phạm vi cần giải quyết.
-- Tuân thủ quy ước hiện có của repository về đặt tên, cấu trúc và công cụ.
-- Kiểm tra xem repository đã có logic hoặc tiện ích tương tự chưa.
-- Lựa chọn giải pháp đơn giản nhất đáp ứng đầy đủ yêu cầu.
-- Không tự ý tái cấu trúc, đổi tên hàng loạt hoặc thêm dependency. Nếu thực sự cần, đề xuất trước.
-- Không đưa ra giả định thiếu căn cứ. Làm rõ những yêu cầu có thể ảnh hưởng đáng kể đến kết quả.
+- GPT Plus (Codex CLI) hoặc `agy`: triển khai code, viết và chạy test.
+- Hermes: giao phạm vi, yêu cầu worker đọc `AGENTS.md`, review diff và kiểm tra bằng chứng nghiệm thu.
+- Nếu chưa đạt, Hermes giao lại worker sửa và kiểm thử; không tự viết code hoặc test thay worker.
+- Worker không tự commit, push, merge hoặc reset. Chỉ thực hiện thao tác Git có thay đổi khi người dùng yêu cầu.
 
-## 1. Nguyên tắc cốt lõi
+### 1.4. Git và tài liệu local
 
-- **KISS (Keep It Simple, Stupid):** Luôn ưu tiên giải pháp đơn giản nhất.
-- **YAGNI (You Aren't Gonna Need It):** Không triển khai những tính năng chưa cần thiết.
-- **DRY (Don't Repeat Yourself):** Hạn chế logic trùng lặp, nhưng không trừu tượng hóa quá sớm.
-- **Separation of Concerns:** Mỗi module có một nhóm trách nhiệm rõ ràng.
-- **Minimal Implementation:** Chỉ viết lượng code cần thiết để đáp ứng yêu cầu.
-- **Minimal Diff:** Giới hạn thay đổi trong phạm vi cần thiết.
-- **Readability First:** Không đánh đổi khả năng đọc, tính đúng đắn hoặc bảo mật để giảm số dòng code.
-- **No Over-engineering:** Không biến vấn đề đơn giản thành giải pháp phức tạp.
-- **No Premature Optimization:** Không tối ưu hóa khi chưa có nhu cầu hoặc bằng chứng thực tế.
+- Mỗi commit có một mục đích, sử dụng Conventional Commits. M0 tách commit hạ tầng và đường ghi dữ liệu.
+- Không dùng `git add .`, `git add -A` hoặc `git add -f`. Đối chiếu danh sách staged files với phạm vi trước khi commit.
+- Giữ plan, checklist, biên bản nghiệm thu, log, ảnh, fixture local, harness cũ và dữ liệu thật ngoài Git.
+- Chỉ track unit test sử dụng dữ liệu tổng hợp trong `tests/unit/`.
+- README chỉ mô tả chức năng và cách chạy thực tế; không chứa plan hoặc kết quả chưa xác minh.
+- Sau mỗi commit triển khai, cập nhật `LEARNING_TRACKER.md` ở local: kiến thức cần học, file nên đọc, bài tự kiểm và giới hạn của kết quả đã xác minh. Không stage file này hoặc đánh dấu hộ phần người dùng đã học.
 
-## 2. Tổ chức code và kiến trúc
+## 2. Nguyên tắc triển khai
 
-- **Một thư mục, một trách nhiệm:** Mỗi module chỉ đảm nhiệm một nhóm công việc rõ ràng.
-- **Gom theo chức năng (feature/domain):** Khi project lớn, ưu tiên tổ chức theo nghiệp vụ thay vì chỉ phân loại theo loại file.
-- **Phụ thuộc một chiều:** Tầng cao gọi tầng thấp theo kiến trúc đã thiết lập. Không để xảy ra circular import.
-- **Dễ dự đoán:** Người mới phải có thể xác định vị trí của code mà không cần hỏi.
-- **Đơn giản trước, tách sau:** Project nhỏ giữ cấu trúc phẳng; chỉ bổ sung tầng thư mục khi cần thiết.
-- Tách logic nghiệp vụ khỏi I/O (database, file, API) để dễ kiểm thử và thay thế.
-- Không áp dụng design pattern hoặc kiến trúc phức tạp nếu bài toán không yêu cầu.
-- Không tạo thêm module hoặc file chỉ để chứa một đoạn logic nhỏ khi chưa có lý do hợp lý.
-- Không tạo abstraction chỉ để dự phòng nhu cầu trong tương lai.
+- **KISS, YAGNI:** Chọn giải pháp đơn giản nhất đáp ứng đầy đủ yêu cầu; không triển khai tính năng dự phòng.
+- **DRY:** Tận dụng logic hiện có, hạn chế trùng lặp nhưng không trừu tượng hóa quá sớm.
+- **Separation of Concerns:** Mỗi module có trách nhiệm rõ ràng.
+- **Minimal Implementation, Minimal Diff:** Chỉ viết code và thay đổi những gì cần thiết.
+- **Readability First:** Không đánh đổi khả năng đọc, tính đúng đắn, bảo mật hoặc khả năng bảo trì để giảm số dòng.
+- Không over-engineering, premature optimization hoặc áp dụng design pattern khi chưa cần thiết.
 
-### 2.1. Cấu trúc thư mục tham khảo
+Trước khi triển khai:
 
-Chỉ tạo những thư mục và file mà repository thực sự sử dụng.
+- Đọc `README.md`, cấu trúc repository và code liên quan.
+- Xác định vấn đề, nguyên nhân gốc, phạm vi và logic có thể tái sử dụng.
+- Tuân thủ kiến trúc, quy ước đặt tên và công cụ hiện có.
+- Không giả định thiếu căn cứ; làm rõ yêu cầu có ảnh hưởng đáng kể đến kết quả.
+- Không tự ý refactor, đổi tên hàng loạt, thay đổi kiến trúc hoặc thêm dependency. Nếu cần, giải thích và đề xuất trước.
+- Không thay đổi hành vi ngoài yêu cầu. Báo cáo riêng các vấn đề ngoài phạm vi.
 
-```
-project/
-├── AGENTS.md
-├── README.md
-├── .gitignore
-├── .env.example
-├── Makefile
-├── src/
-├── tests/
-├── scripts/
-├── docs/
-├── config/
-├── infra/
-└── .github/
-    └── workflows/
-```
+## 3. Kiến trúc và tổ chức code
+
+- Mỗi thư mục/module có trách nhiệm rõ ràng, vị trí code dễ dự đoán.
+- Project nhỏ giữ cấu trúc phẳng; project lớn ưu tiên tổ chức theo feature/domain.
+- Tách logic nghiệp vụ khỏi I/O như database, file và API.
+- Phụ thuộc một chiều theo kiến trúc hiện có; không circular import/dependency.
+- Không tạo module, file, service, shared layer hoặc abstraction khi chưa có nhu cầu thực tế.
+- Chỉ tạo các thành phần repository thực sự sử dụng:
 
 | Thành phần | Trách nhiệm |
 |---|---|
-| `AGENTS.md` | Quy tắc làm việc của AI Coding Agent |
-| `README.md` | Giới thiệu, cài đặt, cách chạy và cấu trúc project |
-| `.gitignore` | Loại trừ file không cần quản lý bằng Git |
-| `.env.example` | Mẫu biến môi trường, không chứa secret thật |
-| `Makefile` | Các lệnh thường dùng: test, lint, run |
-| `src/` | Mã nguồn chính hoặc package của project |
-| `tests/` | Kiểm thử local, phản chiếu cấu trúc mã nguồn |
-| `scripts/` | Script hỗ trợ, tooling hoặc tác vụ chạy một lần |
-| `docs/` | Tài liệu kỹ thuật, sơ đồ kiến trúc, ADR |
-| `config/` | Cấu hình ứng dụng và môi trường |
-| `infra/` | Docker, Kubernetes, Terraform và hạ tầng |
-| `.github/workflows/` | Cấu hình CI/CD |
+| `AGENTS.md` | Quy tắc Agent |
+| `README.md` | Giới thiệu, cài đặt, cách chạy, cấu trúc |
+| `.gitignore` | File không quản lý bằng Git |
+| `.env.example` | Mẫu cấu hình không chứa secret |
+| `Makefile` | Lệnh test, lint, run thường dùng |
+| `src/` | Mã nguồn |
+| `tests/` | Kiểm thử |
+| `scripts/` | Tooling, tác vụ hỗ trợ |
+| `docs/` | Tài liệu kỹ thuật, sơ đồ, ADR |
+| `config/` | Cấu hình |
+| `infra/` | Hạ tầng |
+| `.github/workflows/` | CI/CD |
 
-## 3. Quy tắc đặt tên
+### Monorepo và nhiều repository
 
-- Tuân thủ quy ước đặt tên của repository và hệ sinh thái đang sử dụng.
-- Sử dụng nhất quán:
+- Monorepo: phân chia trách nhiệm qua `services/`, `libs/`, `apps/` khi phù hợp; mỗi thành phần có cấu hình và README riêng nếu cần.
+- Chỉ chia sẻ code thực sự được nhiều thành phần sử dụng.
+- Chỉ tách repository/service khi có tính độc lập hoặc nhu cầu về vòng đời phát triển, phát hành.
+- Giao tiếp qua API, package hoặc contract công khai; không import xuyên thành phần qua đường dẫn nội bộ.
+
+## 4. Quy chuẩn code
+
+### 4.1. Đặt tên
+
+- Tuân thủ quy ước repository và hệ sinh thái:
   - `snake_case`: Python, SQL.
-  - `kebab-case`: File cấu hình và các project JavaScript phù hợp.
-  - `PascalCase`: Class, component.
-  - `camelCase`: Biến và hàm trong các ngôn ngữ có quy ước tương ứng.
-- Tên biến, hàm, class và file phải mô tả đúng mục đích.
-- Tránh tên mơ hồ như `misc`, `stuff`, `common`, `temp`, `new`, `final`, `helper2`.
-- Không viết tắt nếu làm giảm khả năng đọc.
-- Không đặt tên dài hơn mức cần thiết.
-- File test phải tương ứng với module được kiểm thử, ví dụ:
-  - `order_validator.py` → `test_order_validator.py`.
-  - `order_validator.ts` → `order_validator.test.ts`.
+  - `kebab-case`: file cấu hình, project JavaScript phù hợp.
+  - `PascalCase`: class, component.
+  - `camelCase`: biến/hàm trong ngôn ngữ có quy ước tương ứng.
+- Tên rõ nghĩa, vừa đủ dài; không viết tắt khó hiểu hoặc dùng tên mơ hồ như `misc`, `stuff`, `common`, `temp`, `new`, `final`, `helper2`.
+- Tên file test tương ứng module được kiểm thử, ví dụ `order_validator.py` → `test_order_validator.py`, `order_validator.ts` → `order_validator.test.ts`.
 
-## 4. Quy tắc viết code
+### 4.2. Implementation và khả năng bảo trì
 
-### 4.1. Ưu tiên code tối giản
+- Ưu tiên thư viện chuẩn, tính năng ngôn ngữ và tiện ích hiện có; không tự viết lại chức năng đã tồn tại.
+- Không tạo class, interface, wrapper, helper, biến trung gian, abstraction hoặc file nếu không cải thiện chức năng, khả năng đọc hay tái sử dụng.
+- Không tách hàm máy móc, bổ sung logic cho tình huống giả định hoặc dùng kỹ thuật phức tạp chỉ để giảm số dòng.
+- Mỗi hàm tập trung một nhiệm vụ; ưu tiên early return, hạn chế nesting và nested loop không cần thiết.
+- Cân nhắc abstraction khi logic thực sự lặp lại 2–3 lần; không áp dụng DRY máy móc.
+- Xem xét tách hàm/file khi có quá nhiều trách nhiệm; không áp đặt giới hạn số dòng.
+- Giữ code dễ đọc, debug, test, bảo trì và mở rộng khi có nhu cầu.
+- Loại bỏ import, biến, hàm, logic dư thừa, code chết, code bị comment và file tạm phát sinh từ thay đổi.
+- Chỉ chỉnh sửa phần liên quan trực tiếp; không refactor hoặc thay đổi vì sở thích cá nhân.
 
-- Luôn chọn giải pháp đơn giản nhất đáp ứng đầy đủ yêu cầu.
-- Viết lượng code tối thiểu cần thiết.
-- Ưu tiên tính năng có sẵn của ngôn ngữ và thư viện chuẩn.
-- Tận dụng các hàm, module và tiện ích hiện có.
-- Không tự triển khai lại chức năng đã tồn tại.
-- Không tạo class, interface, wrapper, helper function hoặc abstraction nếu không thực sự cần thiết.
-- Không tạo biến trung gian nếu không cải thiện khả năng đọc hoặc tái sử dụng.
-- Không tách hàm một cách máy móc.
-- Không tạo thêm file nếu có thể giải quyết hợp lý trong file hiện tại.
-- Không bổ sung logic cho các tình huống giả định ngoài yêu cầu.
-- Không sử dụng kỹ thuật phức tạp chỉ để giảm số dòng code.
+### 4.3. Comment và docstring
 
-### 4.2. Kiểm soát phạm vi thay đổi
+- Code ưu tiên tự diễn giải qua tên và cấu trúc.
+- Comment chỉ giải thích lý do, ràng buộc hoặc quyết định không hiển nhiên.
+- Không viết comment/docstring dài dòng, lặp lại code, tên hàm hoặc tham số.
+- Tuân thủ quy định riêng nếu repository hạn chế comment/docstring và chính sách tài liệu tại mục 7.
 
-- Chỉ chỉnh sửa những file và đoạn code liên quan trực tiếp đến yêu cầu.
-- Giữ nguyên kiến trúc, cấu trúc thư mục và quy ước hiện tại.
-- Không tự ý refactor code không liên quan.
-- Không bổ sung tính năng, cấu hình hoặc dependency ngoài yêu cầu.
-- Không thay đổi hành vi hiện tại nếu yêu cầu không đề cập.
-- Không thực hiện các thay đổi chỉ vì sở thích cá nhân.
-- Ưu tiên thay đổi ít dòng code nhất có thể mà vẫn đảm bảo chất lượng.
-- Nếu phát hiện vấn đề ngoài phạm vi, báo cáo riêng thay vì tự ý sửa.
+### 4.4. Xử lý lỗi
 
-### 4.3. Khả năng đọc và bảo trì
+- Xử lý các tình huống lỗi thực tế; ưu tiên giải quyết nguyên nhân gốc.
+- Không lạm dụng `try/except`, `try/catch`, custom exception, fallback, retry hoặc recovery.
+- Không nuốt lỗi hoặc che giấu lỗi bằng giá trị mặc định thiếu căn cứ.
+- Ưu tiên exception có sẵn; thông báo lỗi ngắn, rõ và đủ để debug.
 
-- Code phải ngắn gọn, rõ ràng và dễ hiểu.
-- Mỗi hàm nên tập trung vào một nhiệm vụ cụ thể.
-- Ưu tiên Early Return thay vì điều kiện lồng nhau quá nhiều.
-- Hạn chế nested loop và nested condition không cần thiết.
-- Hạn chế logic trùng lặp.
-- Áp dụng DRY có chừng mực; cân nhắc trừu tượng hóa khi logic thực sự lặp lại từ 2–3 lần.
-- File hoặc hàm quá dài, đảm nhiệm nhiều trách nhiệm là dấu hiệu cần xem xét tách.
-- Không áp đặt giới hạn số dòng code một cách máy móc.
-- Loại bỏ import, biến, hàm và logic dư thừa phát sinh từ thay đổi.
-- Không để lại code chết, file tạm hoặc code bị comment.
-- Giữ code dễ debug, dễ test và dễ mở rộng khi có nhu cầu thực tế.
+## 5. Dependencies, môi trường và bảo mật
 
-### 4.4. Comment và docstring
-
-- Không viết comment giải thích những gì code đã thể hiện rõ.
-- Comment chỉ nên giải thích lý do, ràng buộc hoặc quyết định kỹ thuật không hiển nhiên.
-- Không tạo docstring dài dòng hoặc lặp lại tên hàm và tham số.
-- Ưu tiên code có khả năng tự diễn giải thông qua cách đặt tên và cấu trúc.
-- Tuân thủ quy định riêng của repository nếu repository không cho phép comment hoặc docstring.
-
-### 4.5. Cấu hình và bảo mật
-
-- Tách cấu hình phụ thuộc môi trường khỏi code.
-- Không hard-code đường dẫn máy cá nhân, thông tin xác thực hoặc URL phụ thuộc môi trường.
-- Sử dụng biến môi trường hoặc file cấu hình phù hợp.
-- Không commit token, API key, password hoặc credential.
-- Không ghi secret vào log hoặc thông báo lỗi.
-- Không commit file `.env` chứa thông tin thực tế.
+- Chỉ thêm dependency thực sự cần thiết; ưu tiên thư viện chuẩn và dependency hiện có.
+- Giải thích và đề xuất trước khi thêm dependency. Không dùng thư viện lớn cho tác vụ nhỏ hoặc nâng cấp dependency ngoài phạm vi.
+- Khai báo dependency trong file chuẩn (`pyproject.toml`, `requirements.txt`, `package.json`, `pom.xml`, `build.gradle`...).
+- Khóa phiên bản phù hợp; tách development/test dependency khỏi production.
+- Đảm bảo môi trường tái lập được bằng virtualenv, Docker hoặc devcontainer.
+- Loại bỏ dependency dư thừa phát sinh từ thay đổi.
+- Tách cấu hình phụ thuộc môi trường khỏi code; dùng biến môi trường hoặc file cấu hình phù hợp.
+- Không hard-code đường dẫn cá nhân, credential hoặc URL phụ thuộc môi trường.
+- Không commit secret, token, API key, password hoặc `.env` thật; không làm lộ chúng qua log/thông báo lỗi.
 - Nếu secret đã bị commit, phải thu hồi hoặc rotate ngay; chỉ xóa commit là chưa đủ.
-- Không đánh đổi bảo mật để giảm số dòng code.
+- Không đánh đổi bảo mật hoặc tính đúng đắn để đơn giản hóa code.
 
-### 4.6. Xử lý lỗi
-
-- Xử lý lỗi phù hợp với yêu cầu và các tình huống có thể xảy ra.
-- Không sử dụng `try/except` hoặc `try/catch` một cách dư thừa.
-- Không bắt lỗi rồi bỏ qua mà không có lý do rõ ràng.
-- Không che giấu lỗi bằng giá trị mặc định thiếu căn cứ.
-- Không tạo custom exception nếu exception có sẵn đã đáp ứng yêu cầu.
-- Không tạo fallback, retry hoặc cơ chế recovery cho các tình huống chưa cần thiết.
-- Giải quyết nguyên nhân gốc thay vì chỉ xử lý triệu chứng.
-- Giữ thông báo lỗi ngắn gọn, rõ ràng và đủ thông tin để debug.
-
-## 5. Dependencies và môi trường
-
-- Chỉ thêm dependency mới khi thực sự cần thiết.
-- Ưu tiên thư viện chuẩn và dependency đã có trong repository.
-- Không thêm một thư viện lớn chỉ để xử lý một tác vụ nhỏ.
-- Nếu cần dependency mới, giải thích lý do và đề xuất trước khi triển khai.
-- Khai báo dependency trong file chuẩn của hệ sinh thái:
-  - Python: `pyproject.toml`, `requirements.txt`.
-  - JavaScript/TypeScript: `package.json`.
-  - Java: `pom.xml`, `build.gradle`.
-- Sử dụng lock file hoặc cơ chế khóa phiên bản phù hợp.
-- Tách dependency phục vụ phát triển (lint, test) khỏi dependency production.
-- Đảm bảo môi trường có thể tái lập bằng virtualenv, Docker hoặc devcontainer.
-- Không tự ý nâng cấp dependency không liên quan đến yêu cầu.
-- Loại bỏ dependency dư thừa do thay đổi hiện tại tạo ra.
-
-## 6. Test và chất lượng
-
-### 6.1. Quy tắc kiểm thử
+## 6. Kiểm thử và chất lượng
 
 - Thêm hoặc cập nhật test cho mọi thay đổi hành vi.
-- Test phải tập trung vào chức năng và hành vi thực tế.
-- Kiểm tra các trường hợp thông thường, trường hợp biên và trường hợp lỗi liên quan.
-- Không viết test trùng lặp hoặc không mang lại giá trị.
-- Không mock quá mức cần thiết.
-- Không để test phụ thuộc vào thứ tự chạy.
-- Không để unit test phụ thuộc vào dữ liệu thật hoặc mạng bên ngoài.
-- Cấu trúc `tests/` phản chiếu cấu trúc mã nguồn.
-
-### 6.2. Chính sách test và CI
-
-- CI chạy Ruff và pytest trên `tests/unit/`. Unit test dùng dữ liệu tổng hợp và không gọi mạng hoặc dịch vụ thật.
-- Harness cũ ở cấp gốc `tests/`, fixture local, log và bằng chứng nghiệm thu tiếp tục nằm ngoài Git.
-- Không sử dụng `git add -f` để đưa file test vào Git.
-
-### 6.3. Kiểm soát chất lượng
-
-- Sử dụng formatter và linter đã được cấu hình trong repository.
-- Ví dụ: `ruff`, `black`, `prettier`, `eslint`, `sqlfluff`.
-- Chạy lint, typecheck và các test liên quan trước khi hoàn thành.
-- Không tắt lint, typecheck hoặc test để bỏ qua lỗi.
-- Không sửa test chỉ để làm cho implementation sai vượt qua kiểm thử.
-- Không tuyên bố kiểm thử thành công nếu chưa thực hiện.
-- Nếu không thể chạy kiểm thử, phải báo cáo rõ lý do.
+- Test hành vi thực tế, trường hợp thông thường, trường hợp biên và lỗi liên quan.
+- Không viết test dư thừa, mock quá mức hoặc phụ thuộc thứ tự chạy.
+- Cấu trúc test phản chiếu mã nguồn.
+- CI chạy Ruff và pytest trên `tests/unit/`; unit test chỉ dùng dữ liệu tổng hợp, không gọi mạng, dữ liệu hoặc dịch vụ thật.
+- Harness cũ ở cấp gốc `tests/`, fixture local, log và bằng chứng nghiệm thu nằm ngoài Git. Không force-add test.
+- Sử dụng formatter, linter và công cụ chất lượng đã cấu hình trong repository.
+- Chạy lint, typecheck, build và test liên quan khi phù hợp.
+- Không tắt kiểm tra, bỏ qua lỗi hoặc sửa test để implementation sai vượt qua kiểm thử.
+- Chỉ báo test thành công khi đã chạy thực tế; nêu rõ kiểm tra chưa thực hiện và lý do.
 
 ## 7. Tài liệu
 
-### 7.1. Chính sách chỉnh sửa tài liệu
-
-- **Agent không tự ý sửa tài liệu khi chưa được yêu cầu.**
-- Quy định này áp dụng cho:
-  - `README.md`.
-  - `docs/`.
-  - `.env.example`.
-  - ADR.
-  - Docstring và comment mang tính tài liệu mô tả.
-- Không tự động tạo tài liệu, changelog hoặc báo cáo kỹ thuật ngoài yêu cầu.
-- Nếu thay đổi code khiến tài liệu không còn chính xác, chỉ liệt kê ngắn gọn các file cần cập nhật trong báo cáo.
-- Người dùng quyết định có cập nhật tài liệu hay không.
-
-Mục đích: hạn chế thay đổi ngoài phạm vi, tiết kiệm thời gian và token.
-
-### 7.2. Tiêu chuẩn tài liệu
-
-Khi được yêu cầu tạo hoặc cập nhật tài liệu:
-
-- Viết ngắn gọn, chính xác và tập trung vào nội dung cần thiết.
-- `README.md` phải trả lời được:
-  - Project làm gì?
-  - Cài đặt như thế nào?
-  - Chạy như thế nào?
-  - Cấu trúc thư mục ra sao?
-- Khi thay đổi cách chạy, cấu trúc hoặc biến môi trường, đề xuất cập nhật `README.md` và `.env.example` tương ứng.
-- Ghi lại các quyết định kiến trúc quan trọng bằng ADR trong `docs/` khi được yêu cầu.
-- Không lặp lại cùng một nội dung trong nhiều file tài liệu.
+- Không tự ý tạo hoặc chỉnh sửa tài liệu khi chưa được yêu cầu, gồm `README.md`, `docs/`, `.env.example`, ADR, comment/docstring mang tính tài liệu, changelog và báo cáo kỹ thuật.
+- Nếu thay đổi code khiến tài liệu không còn chính xác, liệt kê file cần cập nhật để người dùng quyết định.
+- Khi được yêu cầu cập nhật:
+  - Viết ngắn gọn, chính xác, không lặp nội dung giữa nhiều file.
+  - README mô tả project làm gì, cách cài đặt, cách chạy và cấu trúc.
+  - Đề xuất cập nhật README/`.env.example` khi thay đổi cách chạy, cấu trúc hoặc biến môi trường.
+  - Ghi quyết định kiến trúc quan trọng bằng ADR trong `docs/` khi được yêu cầu.
+- Tuân thủ ngoại lệ riêng của đồ án về `LEARNING_TRACKER.md`.
 
 ## 8. Git và quản lý phiên bản
 
-- Đảm bảo `.gitignore` loại trừ các thành phần không cần thiết:
-  - Build artifacts.
-  - Cache.
-  - Virtual environment.
-  - File IDE.
-  - Log.
-  - Secret.
-  - Dữ liệu lớn.
-  - Test local.
-- Không commit file nhị phân hoặc dữ liệu lớn không cần thiết; sử dụng Git LFS hoặc hệ thống lưu trữ phù hợp.
-- Commit nhỏ, mỗi commit phục vụ một mục đích.
-- Sử dụng Conventional Commits:
-  - `feat:` — Thêm tính năng.
-  - `fix:` — Sửa lỗi.
-  - `refactor:` — Cải thiện cấu trúc code.
-  - `docs:` — Thay đổi tài liệu.
-  - `test:` — Thay đổi liên quan đến kiểm thử được phép theo quy định repository.
-  - `chore:` — Công việc bảo trì.
-  - `perf:` — Cải thiện hiệu năng.
-- Giữ nhánh `main` ổn định.
-- Làm việc trên các nhánh phù hợp như `feature/...`, `fix/...`, `refactor/...`.
-- Merge thông qua Pull Request.
-- Không force push lên nhánh dùng chung.
-- Không ghi đè hoặc xóa thay đổi của người dùng.
-- Không tự ý commit, push, merge hoặc reset khi chưa được yêu cầu.
-- Kiểm tra `git diff` trước khi hoàn thành.
+- `.gitignore` phải loại trừ build artifact, cache, virtualenv, file IDE, log, secret, dữ liệu lớn và test local không được phép track.
+- Không commit file nhị phân hoặc dữ liệu lớn không cần thiết; sử dụng Git LFS hoặc hệ thống lưu trữ phù hợp khi cần.
+- Commit nhỏ, một mục đích, theo Conventional Commits: `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`.
+- Giữ `main` ổn định; sử dụng nhánh phù hợp như `feature/...`, `fix/...`, `refactor/...`; merge qua Pull Request.
+- Không force push nhánh dùng chung, ghi đè hoặc xóa thay đổi của người dùng.
+- Không tự ý commit, push, merge hoặc reset.
+- Kiểm tra `git diff` trước khi hoàn thành và tuân thủ quy tắc staging tại mục 1.
 
-## 9. Monorepo và nhiều repository
+## 9. Quy trình triển khai và nghiệm thu
 
-### 9.1. Monorepo
+1. **Phân tích:** Đọc yêu cầu và code, xác định nguyên nhân gốc, phạm vi, file liên quan, logic có thể tái sử dụng và giải pháp đơn giản nhất.
+2. **Triển khai:** Chỉ thay đổi phần cần thiết, tuân thủ kiến trúc và các quy tắc trên.
+3. **Review:** Kiểm tra code và `git diff`, loại bỏ phần dư thừa, đánh giá lỗi, khả năng tái sử dụng và ảnh hưởng đến hành vi hiện tại.
+4. **Xác minh:** Chạy formatter, lint, typecheck, build và test phù hợp; đối chiếu với tiêu chí hoàn thành.
+5. **Báo cáo:** Tóm tắt thay đổi, kết quả kiểm tra, tài liệu cần cập nhật và vấn đề còn tồn tại.
 
-- Mỗi thành phần có thư mục và ranh giới trách nhiệm rõ ràng.
-- Có thể tổ chức theo `services/`, `libs/`, `apps/` tùy nhu cầu.
-- Mỗi thành phần có cấu hình và README riêng khi cần thiết.
-- Chỉ chia sẻ code thực sự được sử dụng bởi nhiều thành phần.
-- Không tạo shared module nếu chưa có nhu cầu tái sử dụng.
+### Checklist trước khi hoàn thành
 
-### 9.2. Nhiều repository
+- [ ] Đáp ứng đầy đủ yêu cầu và tiêu chí nghiệm thu; không thay đổi ngoài phạm vi.
+- [ ] Giải pháp đơn giản nhất; đã tận dụng code hiện có.
+- [ ] Code rõ ràng, dễ đọc, debug, test và bảo trì; đúng cấu trúc, quy ước đặt tên.
+- [ ] Mọi abstraction, helper, dependency và đoạn code mới đều cần thiết.
+- [ ] Không có code chết, import thừa, file rác hoặc over-engineering.
+- [ ] Không chứa secret, hard-code cấu hình môi trường hoặc đánh đổi tính đúng đắn/bảo mật.
+- [ ] Đã chạy các kiểm tra phù hợp; báo cáo phần chưa kiểm và không vô hiệu hóa kiểm tra.
+- [ ] Không commit test local ngoài `tests/unit/` hoặc chỉnh sửa tài liệu ngoài yêu cầu.
+- [ ] Đã kiểm tra diff; không ghi đè thay đổi người dùng hoặc thực hiện Git ngoài yêu cầu.
 
-- Sử dụng khi các thành phần có tính độc lập cao.
-- Phù hợp khi các thành phần có vòng đời phát triển và phát hành khác nhau.
-- Giao tiếp thông qua API, package hoặc contract rõ ràng.
+Nếu có thể loại bỏ code mà vẫn giữ đầy đủ chức năng, tính đúng đắn, bảo mật và khả năng bảo trì, hãy loại bỏ.
 
-### 9.3. Quy tắc phụ thuộc
+## 10. Cách phản hồi
 
-- Không import xuyên thành phần thông qua đường dẫn nội bộ.
-- Sử dụng giao diện công khai như package hoặc API.
-- Không tạo circular dependency.
-- Không chia nhỏ repository hoặc service khi chưa có nhu cầu thực tế.
+- Sử dụng tiếng Việt, trừ khi được yêu cầu ngôn ngữ khác.
+- Ngắn gọn, trực tiếp, tập trung vào vấn đề; không giải thích kiến thức cơ bản khi chưa được hỏi.
+- Không lặp toàn bộ code nếu người dùng có thể xem trong repository.
+- Không tạo báo cáo dài cho thay đổi nhỏ.
+- Giải thích lý do khi cần thêm dependency, abstraction hoặc thay đổi kiến trúc.
+- Phân biệt kết quả đã xác minh với giả định. Không tuyên bố hoàn thành hoặc test thành công khi chưa thực hiện.
 
-## 10. Quy trình triển khai
+Cấu trúc báo cáo ưu tiên:
 
-### Bước 1. Phân tích
+**Thay đổi:** Tóm tắt nội dung chính.
 
-- Đọc yêu cầu và code liên quan.
-- Xác định nguyên nhân gốc của vấn đề.
-- Kiểm tra logic và tiện ích hiện có.
-- Xác định các file cần thay đổi.
-- Chọn phương án đơn giản nhất.
+**Kiểm tra:** Kết quả lint, typecheck, build, test và nghiệm thu liên quan.
 
-### Bước 2. Triển khai
+**Lưu ý:** Giới hạn, vấn đề còn tồn tại, tài liệu cần cập nhật hoặc nội dung chưa xác minh.
 
-- Chỉ sửa những phần cần thiết.
-- Tận dụng code hiện có.
-- Tuân thủ kiến trúc và quy ước repository.
-- Không bổ sung logic ngoài yêu cầu.
-- Không tạo abstraction hoặc dependency không cần thiết.
-
-### Bước 3. Kiểm tra và đơn giản hóa
-
-- Đọc lại code vừa triển khai.
-- Kiểm tra `git diff`.
-- Loại bỏ code dư thừa.
-- Kiểm tra khả năng tái sử dụng logic hiện có.
-- Kiểm tra lỗi và ảnh hưởng đến chức năng hiện tại.
-- Đảm bảo mọi thay đổi đều phục vụ yêu cầu ban đầu.
-
-### Bước 4. Xác minh
-
-- Chạy formatter và linter phù hợp.
-- Chạy typecheck và build nếu có.
-- Chạy các test local liên quan.
-- Xác minh kết quả đáp ứng yêu cầu.
-- Báo cáo trung thực các kiểm tra đã thực hiện hoặc chưa thể thực hiện.
-
-### Bước 5. Báo cáo
-
-- Tóm tắt thay đổi chính.
-- Báo cáo kết quả kiểm thử.
-- Liệt kê tài liệu cần cập nhật nếu có.
-- Nêu các vấn đề còn tồn tại hoặc nằm ngoài phạm vi.
-
-## 11. Cách phản hồi
-
-- Sử dụng tiếng Việt, trừ khi người dùng yêu cầu ngôn ngữ khác.
-- Trả lời ngắn gọn, trực tiếp và tập trung vào vấn đề.
-- Không giải thích dài dòng kiến thức cơ bản nếu không được yêu cầu.
-- Không lặp lại toàn bộ code đã chỉnh sửa nếu người dùng có thể xem trực tiếp trong repository.
-- Không tạo báo cáo quá chi tiết cho những thay đổi nhỏ.
-- Giải thích lý do khi cần bổ sung dependency, abstraction hoặc thay đổi kiến trúc.
-- Phân biệt rõ kết quả đã xác minh với giả định.
-- Không tuyên bố hoàn thành công việc chưa thực hiện.
-- Không tuyên bố test thành công khi chưa chạy test.
-
-Ưu tiên cấu trúc báo cáo sau:
-
-**Thay đổi:**
-- Tóm tắt các thay đổi chính.
-
-**Kiểm tra:**
-- Kết quả lint, typecheck, build và test liên quan.
-
-**Lưu ý:**
-- Vấn đề còn tồn tại, tài liệu cần cập nhật hoặc nội dung cần xác minh.
-
-Bỏ qua các mục không có nội dung.
-
-## 12. Checklist trước khi hoàn thành
-
-### Phạm vi
-
-- [ ] Thay đổi đáp ứng đầy đủ yêu cầu.
-- [ ] Không chỉnh sửa code hoặc file không liên quan.
-- [ ] Không thay đổi hành vi ngoài yêu cầu.
-
-### Code và kiến trúc
-
-- [ ] Đã sử dụng giải pháp đơn giản nhất phù hợp.
-- [ ] Code ngắn gọn, dễ đọc và dễ bảo trì.
-- [ ] Đã tận dụng logic hiện có.
-- [ ] Không có abstraction, helper hoặc dependency không cần thiết.
-- [ ] Không có code chết, import thừa hoặc file rác.
-- [ ] Code nằm đúng thư mục và tuân thủ quy ước đặt tên.
-
-### Bảo mật
-
-- [ ] Không chứa secret hoặc credential.
-- [ ] Không hard-code cấu hình phụ thuộc môi trường.
-- [ ] Không đánh đổi bảo mật hoặc tính đúng đắn để giảm code.
-
-### Kiểm thử
-
-- [ ] Đã chạy các kiểm tra phù hợp: lint, typecheck, build và test local.
-- [ ] Đã báo cáo những kiểm tra chưa thể thực hiện.
-- [ ] Không có file test local trong commit.
-- [ ] Không tắt hoặc bỏ qua kiểm tra để che giấu lỗi.
-
-### Tài liệu và Git
-
-- [ ] Không tự ý sửa tài liệu ngoài yêu cầu.
-- [ ] Đã liệt kê tài liệu cần cập nhật nếu có.
-- [ ] Đã kiểm tra `git diff`.
-- [ ] Không ghi đè thay đổi của người dùng.
-- [ ] Không thực hiện thao tác Git ngoài yêu cầu.
-
-## 13. Nguyên tắc tự kiểm tra bắt buộc
-
-Trước khi hoàn thành, hãy tự trả lời:
-
-1. Có cách nào đơn giản hơn không?
-2. Đoạn code này có thực sự cần thiết không?
-3. Có thể tận dụng code hiện có không?
-4. Có đang giải quyết vấn đề ngoài yêu cầu không?
-5. Có đang over-engineering không?
-6. Abstraction này có mang lại giá trị thực tế không?
-7. Dependency này có thực sự cần thiết không?
-8. Một lập trình viên khác có dễ dàng đọc, debug và bảo trì code này không?
-9. Có thể loại bỏ phần nào mà vẫn đảm bảo đầy đủ chức năng không?
-
-Nếu có thể loại bỏ code mà vẫn đảm bảo chức năng, tính đúng đắn, bảo mật và khả năng bảo trì, hãy loại bỏ nó.
+Bỏ qua mục không có nội dung.
 
 ---
 
-**Ít code hơn. Ít abstraction hơn. Ít dependency hơn. Ít thay đổi không cần thiết hơn.**
+**Ít code, ít abstraction, ít dependency, ít thay đổi không cần thiết.**
 
-**Đơn giản không có nghĩa là sơ sài. Code ngắn không có nghĩa là code khó đọc.**
+**Đơn giản không có nghĩa là sơ sài. Code ngắn không có nghĩa là khó đọc.**
 
-**Mục tiêu cuối cùng là giải quyết đúng vấn đề bằng giải pháp đơn giản nhất có thể.**
+**Giải quyết đúng vấn đề bằng giải pháp đơn giản nhất có thể.**
