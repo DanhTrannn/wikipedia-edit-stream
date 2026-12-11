@@ -6,7 +6,7 @@ See the [data contract and KPI](data.md), [local setup](setup.md), and [operatio
 
 The pipeline counts observed Vietnamese Wikipedia article edits for each finalized UTC minute. Records qualify when `wiki = 'viwiki'`, `namespace = 0`, and `type = 'edit'`.
 
-The stack runs locally in Docker Compose. The topic created by `make submit` has one partition, and the Flink job runs with parallelism 1 by default.
+The stack runs locally in Docker Compose. The topic created by `scripts/submit.sh` has one partition, and the Flink job runs with parallelism 1 by default.
 
 ## 2. Components
 
@@ -15,7 +15,7 @@ The stack runs locally in Docker Compose. The topic created by `make submit` has
 | Python producer | Reads Wikimedia EventStreams over SSE, filters messages, and waits for a Kafka acknowledgment on each eligible edit it publishes. Continuous ingestion persists the SSE cursor in a volume. | [Producer](../producer/producer.py) |
 | Kafka | Stores records by topic and offset. A newly submitted streaming job starts at the earliest retained offset. | [Docker Compose](../compose.yaml) |
 | Flink session cluster | The JobManager coordinates the job and provides the UI and REST API. The TaskManager runs the PyFlink operators. Python jobs can be submitted again on the same cluster. | [Job](../pyflink-job/wiki_edits.py) |
-| ClickHouse | Receives one row per HTTP insert. Separate tables store valid edit details and finalized minute counts. | [Schema](../clickhouse/init/003-wiki-tables.sql) |
+| ClickHouse | Receives one row per HTTP insert in the default path. The Kafka output experiment uses Kafka Engine to write batches into its own tables. Both paths store valid edit details separately from finalized minute counts. | [Schema](../clickhouse/init/003-wiki-tables.sql) · [Kafka output](kafka-output.md) |
 | Grafana | Queries `wiki_metrics_1m FINAL` for per-minute counts, the total, the peak minute, and the most recently finalized minute in the selected range. | [Dashboard](../grafana/dashboards/wiki-edits.json) |
 
 ## 3. Event-time processing

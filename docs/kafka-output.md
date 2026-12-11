@@ -15,20 +15,19 @@ flowchart LR
 
 ## Run in a separate Compose project
 
-Use a dedicated project and an unused Flink UI port. The override mounts the Kafka consumer configuration and SQL for the experiment. Run one experimental job per project because the output topics and consumer groups are shared within it.
+Use a dedicated project and an unused Flink UI port. The main Compose configuration mounts the Kafka consumer configuration and SQL. If you previously exported `COMPOSE_FILE` for this experiment, unset it before starting. Run one experimental job per project because the output topics and consumer groups are shared within it.
 
 ```sh
-export COMPOSE_FILE=compose.yaml:compose.kafka-output.yaml
 export COMPOSE_PROJECT_NAME=wiki-kafka-lab
 export COMPOSE_DISABLE_ENV_FILE=1
 export FLINK_UI_PORT=18081
 export CLICKHOUSE_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
 make up
-make submit TOPIC=wiki-kafka-lab KAFKA_OUTPUT=1
-make jobs
+./scripts/submit.sh --topic wiki-kafka-lab --kafka-output
+docker compose exec -T jobmanager flink list
 ```
 
-The submission prepares the ClickHouse tables and output topics. Use a separate Kafka input topic and keep checkpoints enabled. When restoring a savepoint, use the same input topic and output mode.
+The script creates the output topics and prepares the ClickHouse tables before launching Flink. Use a separate Kafka input topic and keep checkpoints enabled. When restoring a savepoint, use the same input topic and output mode.
 
 Inspect the persisted tables and the two consumer groups.
 

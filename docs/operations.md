@@ -5,12 +5,12 @@ See the setup guide to start the stack. The recovery guide covers stopping with 
 ## 1. Quick checks
 
 ```sh
-make ps
-make jobs
+docker compose ps
+docker compose exec -T jobmanager flink list
 docker compose logs --tail=80 taskmanager clickhouse
 ```
 
-Check that Kafka and ClickHouse are healthy, a TaskManager is registered, and the expected Job ID is `RUNNING`. For job failures, open **Exceptions** in the Flink UI. For Wikimedia ingestion, check the output of `make live-smoke` or the continuous producer logs.
+Check that Kafka and ClickHouse are healthy, a TaskManager is registered, and the expected Job ID is `RUNNING`. For job failures, open **Exceptions** in the Flink UI. For Wikimedia ingestion, check the output of the [Wikimedia smoke run](setup.md#4-ingest-wikimedia-events) or the continuous producer logs.
 
 ```sh
 docker compose --profile producer-service logs --tail=80 producer-service
@@ -22,7 +22,7 @@ In continuous mode, the producer logs rejected SSE frames with an error code and
 
 ## 2. Inspect the job through Flink REST
 
-Copy the Job ID from the Flink UI or `make jobs` and assign it to `JOB_ID`.
+Copy the Job ID from the Flink UI or the `flink list` output and assign it to `JOB_ID`.
 
 ```sh
 python3 scripts/flink_status.py \
