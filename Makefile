@@ -15,12 +15,6 @@ export CLICKHOUSE_PASSWORD
 else
 unexport CLICKHOUSE_PASSWORD
 endif
-ifneq ($(origin FLINK_UI_PORT),undefined)
-export FLINK_UI_PORT
-endif
-ifneq ($(origin COMPOSE_PROJECT_NAME),undefined)
-export COMPOSE_PROJECT_NAME
-endif
 
 PYFLINK_DIR := /opt/flink/local-job
 PYFLINK_JOB := $(PYFLINK_DIR)/wiki_edits.py
@@ -77,7 +71,7 @@ up:
 	  fi
 	  python3 -c "$$CHECK_CLICKHOUSE_DOTENV"
 	fi
-	docker compose build jobmanager taskmanager
+	docker compose build jobmanager
 	docker compose up -d --wait
 
 ps:

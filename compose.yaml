@@ -94,7 +94,6 @@ services:
   clickhouse:
     image: clickhouse/clickhouse-server:24.8.14.39-alpine
     environment:
-      CLICKHOUSE_DB: smoke
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
       FLINK_WRITER_PASSWORD: ${CLICKHOUSE_PASSWORD:?Set CLICKHOUSE_PASSWORD in the environment}
       GRAFANA_CLICKHOUSE_PASSWORD: ${GRAFANA_CLICKHOUSE_PASSWORD:-}
