@@ -3,6 +3,7 @@ import json
 import re
 
 FIELDS = {"event_id", "event_time", "wiki", "namespace", "type"}
+CLICKHOUSE_DATETIME64_YEARS = range(1900, 2300)
 EVENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 EVENT_TIME = re.compile(
     r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)",
@@ -51,6 +52,8 @@ def parse_event(raw: str | bytes) -> dict[str, str | int] | None:
         utc_time = datetime.fromisoformat(f"{seconds}.{milliseconds}{offset}").astimezone(
             timezone.utc
         )
+        if utc_time.year not in CLICKHOUSE_DATETIME64_YEARS:
+            return None
         event_ms = (utc_time - datetime(1970, 1, 1, tzinfo=timezone.utc)) // timedelta(
             milliseconds=1
         )
