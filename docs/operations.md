@@ -16,7 +16,7 @@ Check that Kafka and ClickHouse are healthy, a TaskManager is registered, and th
 docker compose --profile producer-service logs --tail=80 producer-service
 ```
 
-In continuous mode, the producer logs rejected SSE frames with an error code and the process-local count. The `producer-cursor` volume contains `cursor.dead-letter.jsonl`, which records the error code and observation time. A malformed JSON frame with a usable cursor can be skipped after its dead letter is written. Check the cursor and dead-letter files from the same Compose project.
+In continuous mode, the producer logs SSE frame issues with an error code and the process-local rejected-frame count. For an acknowledged edit with an unusable cursor, the log shows `published=True` and the previous usable cursor stays in effect until a later frame advances it. The `producer-cursor` volume contains `cursor.dead-letter.jsonl`, with the error code and observation time. A malformed JSON frame with a usable cursor can be skipped after its dead letter is written.
 
 <a id="kiem-tra-flink"></a>
 

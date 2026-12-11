@@ -78,7 +78,8 @@ def test_cursor_coalesces_saves_and_flushes_at_shutdown(tmp_path, monkeypatch):
     assert producer.load_cursor(path, "stream", "topic") == "end"
 
 
-def test_uncertain_ack_keeps_latest_cursor(tmp_path, monkeypatch):
+@pytest.mark.parametrize("frame_cursor", ["A", None, "\x00"])
+def test_uncertain_ack_keeps_latest_cursor(tmp_path, monkeypatch, frame_cursor):
     cursor = producer.Cursor(tmp_path / "cursor.json", "stream", "topic")
     cursor.latest = "previous"
 
@@ -88,7 +89,27 @@ def test_uncertain_ack_keeps_latest_cursor(tmp_path, monkeypatch):
     monkeypatch.setattr(producer, "publish_with_ack", fail)
     args = argparse.Namespace(topic="topic", ack_timeout=1)
     with pytest.raises(producer.KafkaPublishError):
-        producer.handle_frame(object(), args, cursor, "A", json.dumps(edit()), lambda x: x)
+        producer.handle_frame(object(), args, cursor, frame_cursor, json.dumps(edit()), lambda x: x)
+    assert cursor.latest == "previous"
+
+
+@pytest.mark.parametrize("frame_cursor", [None, "\x00"])
+def test_valid_edit_is_acknowledged_with_an_unusable_cursor(tmp_path, monkeypatch, frame_cursor):
+    cursor = producer.Cursor(tmp_path / "cursor.json", "stream", "topic")
+    cursor.latest = "previous"
+    sent = []
+
+    def ack(_producer, _topic, record, _timeout):
+        sent.append(record["event_id"])
+
+    monkeypatch.setattr(producer, "publish_with_ack", ack)
+    args = argparse.Namespace(topic="topic", ack_timeout=1)
+    result = producer.handle_frame(
+        object(), args, cursor, frame_cursor, json.dumps(edit()), lambda x: x
+    )
+
+    assert result == (1, "invalid_cursor")
+    assert sent == ["A"]
     assert cursor.latest == "previous"
 
 

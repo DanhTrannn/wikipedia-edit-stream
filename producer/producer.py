@@ -198,12 +198,6 @@ def handle_frame(
         record = normalize_event(json.loads(payload))
     except (ValueError, RecursionError):
         return 0, "invalid_json"
-    if (
-        cursor
-        and (frame_cursor is not None or record is not None)
-        and not valid_cursor(frame_cursor)
-    ):
-        return 0, "invalid_cursor"
     if record is not None:
         try:
             publish_with_ack(producer, args.topic, record, timeout(args.ack_timeout))
@@ -214,9 +208,13 @@ def handle_frame(
         LOGGER.info(
             "Kafka ACK: event_id=%s event_time=%s", record["event_id"], record["event_time"]
         )
-    if cursor and frame_cursor is not None:
-        cursor.latest = frame_cursor
-    return int(record is not None), None
+    published = int(record is not None)
+    if cursor:
+        if valid_cursor(frame_cursor):
+            cursor.latest = frame_cursor
+        elif frame_cursor is not None or published:
+            return published, "invalid_cursor"
+    return published, None
 
 
 def run(args: argparse.Namespace, stop: threading.Event) -> int:
@@ -274,10 +272,11 @@ def run(args: argparse.Namespace, stop: threading.Event) -> int:
                         if error_code:
                             if cursor:
                                 cursor.reject(error_code, frame_cursor)
-                            rejected += 1
+                            rejected += int(not count)
                             LOGGER.warning(
-                                "SSE frame dropped: code=%s rejected_frames=%d",
+                                "SSE frame issue: code=%s published=%s rejected_frames=%d",
                                 error_code,
+                                bool(count),
                                 rejected,
                             )
                         published += count
