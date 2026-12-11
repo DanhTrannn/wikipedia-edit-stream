@@ -1,0 +1,53 @@
+import json
+
+import pytest
+from schema import parse_event
+
+
+def raw(**fields):
+    event = {
+        "event_id": "A",
+        "event_time": "2020-01-02T10:00:05Z",
+        "wiki": "viwiki",
+        "namespace": 0,
+        "type": "edit",
+    }
+    return json.dumps(event | fields)
+
+
+@pytest.mark.parametrize(
+    ("timestamp", "milliseconds"),
+    [
+        ("2020-01-02T10:00:05.5Z", 500),
+        ("2020-01-02T17:00:05+07:00", 0),
+        ("2020-01-02T17:00:05.05+07:00", 50),
+        ("2020-01-02T10:00:05.123456789Z", 123),
+    ],
+)
+def test_normalizes_utc_at_millisecond_precision(timestamp, milliseconds):
+    event = parse_event(raw(event_time=timestamp))
+    assert event["event_time"] == f"2020-01-02 10:00:05.{milliseconds:03}"
+    assert event["event_time_ms"] == 1577959205000 + milliseconds
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "[",
+        "[]",
+        raw(event_time="2020-02-30T10:00:05Z"),
+        raw(event_time="2020-01-02T10:00:05.5"),
+        raw(event_time="2020-01-02T10:00:05+07:60"),
+        raw(namespace=True),
+        raw(namespace=2**31),
+        raw(event_id=""),
+        raw(event_id="invalid id"),
+        raw(wiki=" "),
+        raw(extra="disallowed"),
+        raw().replace('"event_id": "A", ', ""),
+        raw().replace('"event_id": "A"', '"event_id": "A", "event_id": "B"'),
+        raw().replace('"namespace": 0', '"namespace": NaN'),
+    ],
+)
+def test_rejects_outside_data_contract(payload):
+    assert parse_event(payload) is None

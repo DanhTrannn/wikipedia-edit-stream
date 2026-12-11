@@ -16,8 +16,14 @@ STOPPED = {"FAILED", "CANCELED", "FINISHED", "SUSPENDED"}
 
 def metrics(get, path, names, *, exact=()):
     available = [entry["id"] for entry in get(path)]
-    matches = {name: [key for key in available if key == name or
-                      (name not in exact and key.endswith("." + name))] for name in names}
+    matches = {
+        name: [
+            key
+            for key in available
+            if key == name or (name not in exact and key.endswith("." + name))
+        ]
+        for name in names
+    }
     ids = sorted({key for keys in matches.values() for key in keys})
     readings = {}
     if ids:
@@ -26,7 +32,9 @@ def metrics(get, path, names, *, exact=()):
                 readings[item["id"]] = int(item["value"])
             except (KeyError, TypeError, ValueError):
                 continue
-    return {name: [readings[key] for key in keys if key in readings] for name, keys in matches.items()}
+    return {
+        name: [readings[key] for key in keys if key in readings] for name, keys in matches.items()
+    }
 
 
 def snapshot(get, job_id):
@@ -47,15 +55,25 @@ def snapshot(get, job_id):
             if window:
                 names.append("currentInputWatermark")
             values = metrics(get, path, names, exact=("numRecordsOut", "currentInputWatermark"))
-            seen = {name: (sum(readings) if readings else None) for name, readings in values.items()}
+            seen = {
+                name: (sum(readings) if readings else None) for name, readings in values.items()
+            }
             if window and seen["currentInputWatermark"] == -(2**63):
                 seen["currentInputWatermark"] = None
-            observations.append({"vertex": vertex["id"], "subtask": subtask["subtask"],
-                                 "attempt": subtask.get("attempt"), "source": source, "window": window,
-                                 "metrics": seen})
+            observations.append(
+                {
+                    "vertex": vertex["id"],
+                    "subtask": subtask["subtask"],
+                    "attempt": subtask.get("attempt"),
+                    "source": source,
+                    "window": window,
+                    "metrics": seen,
+                }
+            )
     latest = checkpoints.get("latest", {})
     return {
-        "job_id": job_id, "job_state": job["state"],
+        "job_id": job_id,
+        "job_state": job["state"],
         "latest_completed_checkpoint": latest.get("completed"),
         "latest_restored_checkpoint": latest.get("restored"),
         "restarts": next((max(values) for values in restart_values.values() if values), None),
@@ -64,7 +82,10 @@ def snapshot(get, job_id):
 
 
 def metric_deltas(before, rows, name, *, first_observation_from_zero=False):
-    older = {(row["vertex"], row["subtask"], row["attempt"]): row["metrics"] for row in before["subtasks"]}
+    older = {
+        (row["vertex"], row["subtask"], row["attempt"]): row["metrics"]
+        for row in before["subtasks"]
+    }
     deltas = []
     for row in rows:
         previous = older.get((row["vertex"], row["subtask"], row["attempt"]))
@@ -72,11 +93,15 @@ def metric_deltas(before, rows, name, *, first_observation_from_zero=False):
         current = row["metrics"].get(name)
         if previous is not None and prior is None and first_observation_from_zero:
             prior = 0
-        deltas.append(current - prior if prior is not None and current is not None and current >= prior else None)
+        deltas.append(
+            current - prior
+            if prior is not None and current is not None and current >= prior
+            else None
+        )
     return deltas
 
 
-def classify(before, after):
+def classify(before: dict, after: dict) -> str:
     if after["job_state"] in STOPPED:
         return "job_stopped"
     if after["job_state"] != "RUNNING":
@@ -99,12 +124,14 @@ def classify(before, after):
     return "no_source_progress_backlog_unknown"
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://127.0.0.1:8081")
     parser.add_argument("--job-id", required=True)
     parser.add_argument("--observe", type=float, default=5, help="Seconds between two observations")
-    parser.add_argument("--watch", action="store_true", help="Continue observing and report future-event alerts")
+    parser.add_argument(
+        "--watch", action="store_true", help="Continue observing and report future-event alerts"
+    )
     args = parser.parse_args()
     if not 0.1 <= args.observe <= 60:
         parser.error("--observe must be between 0.1 and 60 seconds")
@@ -118,13 +145,23 @@ def main():
         while True:
             time.sleep(args.observe)
             after = snapshot(get, args.job_id)
-            deltas = metric_deltas(before, after["subtasks"], "future_events", first_observation_from_zero=True)
+            deltas = metric_deltas(
+                before, after["subtasks"], "future_events", first_observation_from_zero=True
+            )
             observed = [delta for delta in deltas if delta is not None]
             future_delta = sum(observed) if observed else None
-            status = {"observation": classify(before, after), "future_events_delta": future_delta, **after}
+            status = {
+                "observation": classify(before, after),
+                "future_events_delta": future_delta,
+                **after,
+            }
             print(json.dumps(status, indent=None if args.watch else 2), flush=True)
             if future_delta:
-                print(f"ALERT future_events +{future_delta} (job {args.job_id})", file=sys.stderr, flush=True)
+                print(
+                    f"ALERT future_events +{future_delta} (job {args.job_id})",
+                    file=sys.stderr,
+                    flush=True,
+                )
             if after["job_state"] in STOPPED:
                 return 2
             if not args.watch:

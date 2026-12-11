@@ -20,7 +20,7 @@ Quy tắc cho repository `wikipedia-edit-stream`. Phần quy tắc riêng của 
 
 - GPT Plus (Codex CLI) hoặc `agy` viết code, viết và chạy test. Hermes giao phạm vi, yêu cầu worker đọc file này, review diff và kiểm bằng chứng. Nếu chưa đạt, Hermes gửi lại cho worker sửa và chạy lại, không tự viết code hoặc test thay.
 - Mỗi commit có một mục đích, dùng Conventional Commits. M0 chia phần hạ tầng và phần đường ghi; không dùng `git add .`, `git add -A` hoặc `git add -f`. So danh sách staged với phạm vi trước khi commit. Worker không tự commit, push, merge hoặc reset; chỉ thực hiện thao tác Git có thay đổi khi người dùng đã yêu cầu.
-- Giữ plan, checklist, biên bản nghiệm thu, log chạy, ảnh và dữ liệu thật ngoài Git. Theo quy tắc test local bên dưới, giữ cả test và fixture dùng cho kiểm thử ở local; chỉ thay chính sách này nếu người dùng yêu cầu rõ. README chỉ mô tả chức năng và cách chạy đã có; không chép plan hay kết quả chưa kiểm vào README.
+- Giữ plan, checklist, biên bản nghiệm thu, log chạy, ảnh và dữ liệu thật ngoài Git. Chỉ đưa unit test dùng dữ liệu tổng hợp trong `tests/unit/` lên Git. README chỉ mô tả chức năng và cách chạy đã có; không chép plan hay kết quả chưa kiểm vào README.
 - Sau mỗi commit triển khai, cập nhật `LEARNING_TRACKER.md` ở local: kiến thức cần học, file nên đọc, bài tự kiểm và giới hạn của kết quả đã xác minh. Không stage file này và không đánh dấu hộ phần người dùng đã học.
 
 ## 0. Trước khi viết code
@@ -209,13 +209,11 @@ project/
 - Không để unit test phụ thuộc vào dữ liệu thật hoặc mạng bên ngoài.
 - Cấu trúc `tests/` phản chiếu cấu trúc mã nguồn.
 
-### 6.2. Chính sách test local
+### 6.2. Chính sách test và CI
 
-- **Test chỉ được giữ ở local, không commit hoặc push lên Git.**
-- Các thư mục `tests/` phải nằm trong `.gitignore`.
-- Không thêm ngoại lệ để commit file test.
+- CI chạy Ruff và pytest trên `tests/unit/`. Unit test dùng dữ liệu tổng hợp và không gọi mạng hoặc dịch vụ thật.
+- Harness cũ ở cấp gốc `tests/`, fixture local, log và bằng chứng nghiệm thu tiếp tục nằm ngoài Git.
 - Không sử dụng `git add -f` để đưa file test vào Git.
-- CI chỉ chạy lint, typecheck và build; không chạy test local.
 
 ### 6.3. Kiểm soát chất lượng
 
