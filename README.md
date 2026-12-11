@@ -8,6 +8,12 @@
   </p>
 </div>
 
+Wikimedia's live feed can deliver edits out of order. Reconnects and replays can repeat them, which makes minute-by-minute counts harder to get right.
+
+- **Late events and deduplication.** Flink deduplicates event IDs for 24 hours. Edits that arrive after a minute closes remain queryable in ClickHouse and leave the finalized count intact.
+- **Recovery.** Flink restores Kafka offsets, open windows, and deduplication state from a checkpoint or savepoint.
+- **Replay.** Recompute retained Kafka data in an isolated database, compare counts by wiki and minute, and publish a selected range explicitly.
+
 <details>
 <summary>Table of contents</summary>
 
