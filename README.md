@@ -24,6 +24,11 @@
 
 Wikipedia Edit Stream is a local pipeline that counts observed Vietnamese Wikipedia article edits per UTC minute. It counts records with `wiki = 'viwiki'`, `namespace = 0`, and `type = 'edit'`. Flink uses the source timestamp to assign edits to a minute and a watermark to decide when to finalize the count.
 
+![Animated pipeline from Wikimedia EventStreams through the Python producer, Kafka, and PyFlink to the ClickHouse tables and Grafana](docs/images/pipeline-architecture.gif)
+
+<details>
+<summary>Static architecture diagram</summary>
+
 ```mermaid
 flowchart LR
     SSE["Wikimedia EventStreams"] --> Producer["Python producer"] --> Kafka
@@ -31,6 +36,8 @@ flowchart LR
     Flink --> Details["ClickHouse · Event details"]
     Flink --> KPI["ClickHouse · Finalized minute counts"] --> Grafana
 ```
+
+</details>
 
 | Component | Role |
 | --- | --- |
@@ -69,6 +76,8 @@ Run from the repository root with Docker Engine and Compose, GNU Make, and Pytho
    make jobs
    ```
 
+   ![Job submission in the terminal, followed by the Running Jobs table and operator graph in Flink](docs/images/flink-job-submission.gif)
+
 3. Set the Grafana credentials and run `make grafana-up`. Sign in as `admin` at <http://127.0.0.1:3000> and open **Vietnamese Wikipedia article edits**. [First-run credentials and port settings](docs/setup.md#3-open-grafana)
 
 ## Usage
@@ -92,9 +101,9 @@ docker compose --profile producer-service up -d --build producer-service
 
 Set the dashboard's UTC time range to the period you want to inspect. The panels show finalized edits per minute, their total, the peak minute, and the latest finalized minute in that range.
 
-The screenshot uses synthetic input from January 2, 2020. ClickHouse returned A, B, C, and late event D in detail, while the dashboard and the KPI table both showed **3 edits at 10:00 UTC**. [Event-by-event evidence](docs/data.md#4-verify-one-minute)
+The walkthrough uses synthetic input from January 2, 2020. Open the dashboard, inspect the finalized point, and compare it with the ClickHouse detail rows. The late edit D appears alongside A, B, and C in ClickHouse, and Grafana still shows **3 edits at 10:00 UTC**. [Event-by-event evidence](docs/data.md#4-verify-one-minute) · [Dashboard screenshot](docs/images/grafana-after-late-event.png)
 
-![Grafana shows three finalized edits at 10:00 UTC after late event D appears in ClickHouse detail](docs/images/grafana-after-late-event.png)
+![Grafana shows three finalized edits at 10:00 UTC before and after late edit D appears in ClickHouse](docs/images/grafana-kpi-verification.gif)
 
 ### Monitor or recover a job
 
