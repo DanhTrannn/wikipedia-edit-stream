@@ -11,8 +11,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from pyflink.common import Types
-from pyflink.common.restart_strategy import RestartStrategies
+from pyflink.common import Configuration, Types
 from pyflink.common.time import Duration, Time
 from pyflink.common.serialization import SimpleStringSchema
 from pyflink.common.watermark_strategy import TimestampAssigner, WatermarkStrategy
@@ -265,11 +264,17 @@ def main():
         source.set_bounded(KafkaOffsetsInitializer.latest())
     env = StreamExecutionEnvironment.get_execution_environment()
     if args.checkpoint and replay is None:
+        config = Configuration()
+        config.set_string("restart-strategy.type", "exponential-delay")
+        config.set_string("restart-strategy.exponential-delay.initial-backoff", "5 s")
+        config.set_string("restart-strategy.exponential-delay.max-backoff", "1 min")
+        config.set_string("restart-strategy.exponential-delay.reset-backoff-threshold", "10 min")
+        config.set_integer("restart-strategy.exponential-delay.attempts-before-reset-backoff", 8)
+        env.configure(config)
         env.enable_checkpointing(5000)
         checkpoint_config = env.get_checkpoint_config()
         checkpoint_config.set_checkpointing_mode(CheckpointingMode.EXACTLY_ONCE)
         checkpoint_config.set_checkpoint_storage_dir("file:///opt/flink/checkpoints")
-        env.set_restart_strategy(RestartStrategies.fixed_delay_restart(3, 5000))
     source_uid = f"kafka-events:{topic}" if replay is None else f"kafka-events:{database}:{topic}"
     raw = env.from_source(source.build(), WatermarkStrategy.no_watermarks(), "kafka-events").uid(source_uid)
     parsed = raw.process(ParseEvents()).name("parse-events").uid("parse-events")
