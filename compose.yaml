@@ -16,6 +16,7 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_NUM_PARTITIONS: 1
+      KAFKA_LOG_MESSAGE_TIMESTAMP_TYPE: LogAppendTime
     healthcheck:
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
       interval: 5s
@@ -36,6 +37,7 @@ services:
         python.client.executable: /opt/pyflink/venv/bin/python3
         python.executable: /opt/pyflink/venv/bin/python3
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      FUTURE_EVENT_SKEW_SECONDS: "${FUTURE_EVENT_SKEW_SECONDS:-15}"
     volumes:
       - ./pyflink-job:/opt/flink/local-job:ro
       - flink-checkpoints:/opt/flink/checkpoints

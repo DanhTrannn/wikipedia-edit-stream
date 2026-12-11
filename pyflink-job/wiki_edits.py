@@ -40,7 +40,7 @@ EVENT_TIME = re.compile(
     r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)",
     re.ASCII,
 )
-MAX_FUTURE_SKEW_MS = 5_000
+WATERMARK_DELAY_SECONDS = 30
 INSERT_RETRY_DELAYS = (1, 2, 4, 4, 4, 4, 4)
 RETRYABLE_HTTP_STATUS = {408, 429, 502, 503, 504}
 LATE = OutputTag("late-events", Types.PICKLED_BYTE_ARRAY())
@@ -97,15 +97,20 @@ class ParseEvents(ProcessFunction):
     def open(self, runtime_context):
         self.invalid = runtime_context.get_metrics_group().counter("invalid_events")
 
-    def process_element(self, raw, _context):
+    def process_element(self, raw, context):
         event = parse_event(raw)
-        if event is None:
+        kafka_timestamp_ms = context.timestamp()
+        if event is None or kafka_timestamp_ms is None or kafka_timestamp_ms < 0:
             self.invalid.inc()
         else:
+            event["kafka_timestamp_ms"] = kafka_timestamp_ms
             yield event
 
 
 class ScopeFilter(ProcessFunction):
+    def __init__(self, future_skew_seconds):
+        self.future_skew_ms = future_skew_seconds * 1000
+
     def open(self, runtime_context):
         metrics = runtime_context.get_metrics_group()
         self.filtered = metrics.counter("filtered_events")
@@ -114,7 +119,7 @@ class ScopeFilter(ProcessFunction):
     def process_element(self, event, _context):
         if event["wiki"] != "viwiki" or event["namespace"] != 0 or event["type"] != "edit":
             self.filtered.inc()
-        elif event["event_time_ms"] > time.time_ns() // 1_000_000 + MAX_FUTURE_SKEW_MS:
+        elif event["event_time_ms"] > event["kafka_timestamp_ms"] + self.future_skew_ms:
             self.future.inc()
         else:
             yield event
@@ -235,8 +240,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--topic", required=True)
     parser.add_argument("--checkpoint", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument(
+        "--future-skew-seconds", type=int, default=os.environ.get("FUTURE_EVENT_SKEW_SECONDS", "15")
+    )
     parser.add_argument("--replay-database")
     args = parser.parse_args()
+    if not 0 <= args.future_skew_seconds <= WATERMARK_DELAY_SECONDS:
+        parser.error(f"--future-skew-seconds must be between 0 and {WATERMARK_DELAY_SECONDS}")
     topic = args.topic
     replay = args.replay_database
     if replay is not None and not re.fullmatch(r"replay_[a-z0-9_]{1,48}", replay):
@@ -263,14 +273,13 @@ def main():
     source_uid = f"kafka-events:{topic}" if replay is None else f"kafka-events:{database}:{topic}"
     raw = env.from_source(source.build(), WatermarkStrategy.no_watermarks(), "kafka-events").uid(source_uid)
     parsed = raw.process(ParseEvents()).name("parse-events").uid("parse-events")
-    matching = parsed.process(ScopeFilter()).name("scope-filter").uid("scope-filter")
+    matching = parsed.process(ScopeFilter(args.future_skew_seconds)).name("scope-filter").uid("scope-filter")
     unique = matching.key_by(lambda event: event["event_id"], Types.STRING()).process(
         Deduplicate()
     ).name("deduplicate-events").uid("deduplicate-events")
     timed = unique.assign_timestamps_and_watermarks(
-        WatermarkStrategy.for_bounded_out_of_orderness(Duration.of_seconds(30)).with_timestamp_assigner(
-            EventTimestampAssigner()
-        )
+        WatermarkStrategy.for_bounded_out_of_orderness(Duration.of_seconds(WATERMARK_DELAY_SECONDS))
+        .with_timestamp_assigner(EventTimestampAssigner())
     ).uid("assign-event-time")
 
     detail_rows = timed.map(WriteRows("wiki_events", database), Types.PICKLED_BYTE_ARRAY())
