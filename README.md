@@ -26,19 +26,6 @@ Wikipedia Edit Stream is a local pipeline that counts observed Vietnamese Wikipe
 
 ![Animated pipeline from Wikimedia EventStreams through the Python producer, Kafka, and PyFlink to the ClickHouse tables and Grafana](docs/images/pipeline-architecture.gif)
 
-<details>
-<summary>Static architecture diagram</summary>
-
-```mermaid
-flowchart LR
-    SSE["Wikimedia EventStreams"] --> Producer["Python producer"] --> Kafka
-    Kafka --> Flink["PyFlink"]
-    Flink --> Details["ClickHouse · Event details"]
-    Flink --> KPI["ClickHouse · Finalized minute counts"] --> Grafana
-```
-
-</details>
-
 | Component | Role |
 | --- | --- |
 | Python producer | Filters Wikimedia's SSE feed and publishes the five-field event contract to Kafka. The continuous service saves an SSE cursor across restarts. |
