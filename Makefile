@@ -21,7 +21,9 @@ ifneq ($(origin COMPOSE_PROJECT_NAME),undefined)
 export COMPOSE_PROJECT_NAME
 endif
 
-PYFLINK_JOB := /opt/flink/local-job/wiki_edits.py
+PYFLINK_DIR := /opt/flink/local-job
+PYFLINK_JOB := $(PYFLINK_DIR)/wiki_edits.py
+PYFLINK_FILES := $(PYFLINK_DIR)/schema.py,$(PYFLINK_DIR)/operators.py,$(PYFLINK_DIR)/sink.py
 
 override define CHECK_CLICKHOUSE_DOTENV
 from pathlib import Path
@@ -118,10 +120,10 @@ submit:
 	  [ -z "$$SAVEPOINT" ] || { echo 'A replay starts from Kafka offsets and cannot restore a savepoint' >&2; exit 2; }
 	  docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --describe --topic "$$TOPIC"
 	  python3 clickhouse/replay.py prepare "$$REPLAY_DB"
-	  docker compose exec -T jobmanager flink run -d -py $(PYFLINK_JOB) --topic "$$TOPIC" --replay-database "$$REPLAY_DB"
+	  docker compose exec -T jobmanager flink run -d -py $(PYFLINK_JOB) -pyfs $(PYFLINK_FILES) --topic "$$TOPIC" --replay-database "$$REPLAY_DB"
 	else
 	  set --
 	  if [ -n "$$SAVEPOINT" ]; then set -- -s "$$SAVEPOINT"; fi
 	  docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$TOPIC" --partitions 1 --replication-factor 1
-	  docker compose exec -T jobmanager flink run -d "$$@" -py $(PYFLINK_JOB) --topic "$$TOPIC" $$checkpoint_arg
+	  docker compose exec -T jobmanager flink run -d "$$@" -py $(PYFLINK_JOB) -pyfs $(PYFLINK_FILES) --topic "$$TOPIC" $$checkpoint_arg
 	fi
