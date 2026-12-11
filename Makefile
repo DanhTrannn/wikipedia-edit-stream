@@ -93,7 +93,7 @@ grafana-up:
 	: "$${GRAFANA_ADMIN_PASSWORD:?Export GRAFANA_ADMIN_PASSWORD}"
 	case "$$GRAFANA_CLICKHOUSE_PASSWORD" in *[!0-9a-f]*) echo 'GRAFANA_CLICKHOUSE_PASSWORD must be 64 lowercase hex characters' >&2; exit 2;; esac
 	[ "$${#GRAFANA_CLICKHOUSE_PASSWORD}" -eq 64 ] || { echo 'GRAFANA_CLICKHOUSE_PASSWORD must be 64 lowercase hex characters' >&2; exit 2; }
-	docker compose exec -T -e GRAFANA_CLICKHOUSE_PASSWORD clickhouse sh /docker-entrypoint-initdb.d/004-m2-grafana.sh
+	docker compose exec -T -e GRAFANA_CLICKHOUSE_PASSWORD clickhouse sh /docker-entrypoint-initdb.d/004-grafana-reader.sh
 	docker compose --profile grafana up -d --no-deps --build --wait grafana
 
 live-smoke:

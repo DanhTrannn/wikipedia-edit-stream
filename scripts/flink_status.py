@@ -63,25 +63,28 @@ def snapshot(get, job_id):
     }
 
 
+def metric_deltas(before, rows, name, *, first_observation_from_zero=False):
+    older = {(row["vertex"], row["subtask"], row["attempt"]): row["metrics"] for row in before["subtasks"]}
+    deltas = []
+    for row in rows:
+        previous = older.get((row["vertex"], row["subtask"], row["attempt"]))
+        prior = previous.get(name) if previous is not None else None
+        current = row["metrics"].get(name)
+        if previous is not None and prior is None and first_observation_from_zero:
+            prior = 0
+        deltas.append(current - prior if prior is not None and current is not None and current >= prior else None)
+    return deltas
+
+
 def classify(before, after):
     if after["job_state"] in STOPPED:
         return "job_stopped"
     if after["job_state"] != "RUNNING":
         return "job_transitioning"
-    older = {(row["vertex"], row["subtask"], row["attempt"]): row["metrics"] for row in before["subtasks"]}
     sources = [row for row in after["subtasks"] if row["source"]]
     windows = [row for row in after["subtasks"] if row["window"]]
-
-    def deltas(rows, name):
-        result = []
-        for row in rows:
-            prior = older.get((row["vertex"], row["subtask"], row["attempt"]), {}).get(name)
-            current = row["metrics"].get(name)
-            result.append(current - prior if prior is not None and current is not None and current >= prior else None)
-        return result
-
-    emitted = deltas(sources, "numRecordsOut")
-    watermark = deltas(windows, "currentInputWatermark")
+    emitted = metric_deltas(before, sources, "numRecordsOut")
+    watermark = metric_deltas(before, windows, "currentInputWatermark")
     if any(delta is not None and delta > 0 for delta in watermark):
         return "watermark_advancing"
     if any(delta is not None and delta > 0 for delta in emitted):
@@ -101,6 +104,7 @@ def main():
     parser.add_argument("--url", default="http://127.0.0.1:8081")
     parser.add_argument("--job-id", required=True)
     parser.add_argument("--observe", type=float, default=5, help="Seconds between two observations")
+    parser.add_argument("--watch", action="store_true", help="Continue observing and report future-event alerts")
     args = parser.parse_args()
     if not 0.1 <= args.observe <= 60:
         parser.error("--observe must be between 0.1 and 60 seconds")
@@ -111,13 +115,26 @@ def main():
 
     try:
         before = snapshot(get, args.job_id)
-        time.sleep(args.observe)
-        after = snapshot(get, args.job_id)
+        while True:
+            time.sleep(args.observe)
+            after = snapshot(get, args.job_id)
+            deltas = metric_deltas(before, after["subtasks"], "future_events", first_observation_from_zero=True)
+            observed = [delta for delta in deltas if delta is not None]
+            future_delta = sum(observed) if observed else None
+            status = {"observation": classify(before, after), "future_events_delta": future_delta, **after}
+            print(json.dumps(status, indent=None if args.watch else 2), flush=True)
+            if future_delta:
+                print(f"ALERT future_events +{future_delta} (job {args.job_id})", file=sys.stderr, flush=True)
+            if after["job_state"] in STOPPED:
+                return 2
+            if not args.watch:
+                return 3 if future_delta else 0
+            before = after
+    except KeyboardInterrupt:
+        return 130
     except (URLError, TimeoutError, ValueError) as error:
         print(f"Flink REST observation failed: {error}", file=sys.stderr)
         return 1
-    print(json.dumps({"observation": classify(before, after), **after}, indent=2))
-    return 2 if after["job_state"] in STOPPED else 0
 
 
 if __name__ == "__main__":

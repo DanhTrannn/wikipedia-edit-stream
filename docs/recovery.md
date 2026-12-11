@@ -1,59 +1,61 @@
-# Khôi phục và replay
+# Recovery and replay
 
-Các lệnh dùng project đã chọn trong [hướng dẫn cài đặt](setup.md). Lấy Job ID từ Flink UI hoặc `make jobs`.
+Run these commands in the Compose project you selected during setup. Get the Job ID from the Flink UI or `make jobs`. [Local setup](setup.md)
 
-## 1. Chọn cách xử lý
+## 1. Choose a recovery method
 
-| Mục đích | Cách dùng |
+| Goal | Method |
 | --- | --- |
-| Tiếp tục một job đang chạy sau lỗi TaskManager | Để job phục hồi từ checkpoint. Xem Job ID, lần khôi phục và source attempt trong Flink REST. |
-| Chủ động dừng rồi tiếp tục từ state và offset cũ | Dùng `make savepoint-stop` và nộp job lại với `SAVEPOINT=...` trên cùng topic. |
-| Tính lại KPI từ Kafka | Chạy job replay vào database riêng, so kết quả theo khóa và công bố đúng khoảng đã duyệt. |
+| Resume a running job after a TaskManager failure | Let the job recover from a checkpoint. Use Flink REST to inspect the Job ID, the restored checkpoint, and the source attempt. |
+| Stop deliberately and resume with the previous state and offsets | Run `make savepoint-stop` and submit the job again with `SAVEPOINT=...` on the same topic. |
+| Recalculate KPIs from Kafka | Run the replay job in a separate database, compare results by key, and publish the approved range. |
 
-Job thường bật checkpoint mỗi 5 giây, chế độ checkpoint `EXACTLY_ONCE`, lưu trong volume tại `/opt/flink/checkpoints` và thử restart tối đa ba lần. Có thể dùng `CHECKPOINT=0` cho ca đối chứng. Checkpoint phục hồi state và Kafka offset của Flink. Lệnh HTTP sang ClickHouse nằm ngoài giao dịch đó, nên một lần retry có thể ghi thêm dòng vật lý cho cùng khóa.
+The streaming job normally creates an `EXACTLY_ONCE` checkpoint every five seconds in the volume mounted at `/opt/flink/checkpoints`. After a failure, Flink attempts up to eight restarts. The backoff grows from five seconds to approximately one minute and resets after ten minutes of stable operation. Use `CHECKPOINT=0` for a control run. A checkpoint restores Flink's state and Kafka offsets. ClickHouse HTTP inserts take place outside that transaction, so a retry can add another physical row for the same key. [Flink restart configuration](https://nightlies.apache.org/flink/flink-docs-release-1.20/docs/ops/state/task_failure_recovery/#exponential-delay-restart-strategy)
 
-## 2. Bằng chứng restart TaskManager
+## 2. TaskManager restart evidence
 
-Ở lần kiểm local, TaskManager được dừng và bật lại sau khi Flink ghi checkpoint với A trong cửa sổ còn mở. `StartedAt` của container thay đổi, Flink khôi phục checkpoint `2` trên cùng Job ID và source attempt tăng từ `0` lên `1`.
+In the local test, the TaskManager was stopped and started after Flink wrote a checkpoint with A in an open window. The container's `StartedAt` changed. Flink restored checkpoint `2` under the same Job ID, and the source attempt advanced from `0` to `1`.
 
-![Trang Checkpoints của Flink báo một lần khôi phục, kèm checkpoint 2 và source attempt 0 lên 1](images/flink-restored-checkpoint.png)
+![The Flink Checkpoints page shows checkpoint 2 restored and the source attempt advancing from 0 to 1](images/flink-restored-checkpoint.png)
 
-Source sau restore báo `numRecordsOut=0` trong ba lần quan sát trước khi có bản tin mới. Gửi lại A làm `duplicate_events` tăng lên `1`, cho thấy state dedup đã phục hồi. Sau khi gửi B, C, W và D đến muộn, truy vấn chi tiết trả A/B/C/D và KPI đã chốt vẫn là `3`. [Ảnh Grafana](../README.md#dashboard)
+After restore, the source reported `numRecordsOut=0` across three samples taken before new input arrived. Resending A incremented `duplicate_events` to `1`, confirming that deduplication state was restored. After sending B, C, W, and late edit D, the detail query for the minute returned A, B, C, and D, and the finalized KPI remained `3`. [Grafana screenshot](../README.md#dashboard)
 
-## 3. Dừng và tiếp tục bằng savepoint
+In a separate test, ClickHouse was stopped for 214.65 seconds after the checkpoint containing A. Flink restarted four times while processing B and C. The A, B, and C rows were all visible within 2.94 seconds of starting ClickHouse. After W and D were sent, both the control and failure runs returned A, B, C, D, and W, a KPI of `3`, five physical detail rows, and one physical KPI row.
 
-Đặt `JOB_ID` của job đang chạy và `TOPIC` mà job đang đọc. Dừng job để Flink tạo savepoint.
+## 3. Stop and resume with a savepoint
+
+Set `JOB_ID` to the running job's ID and `TOPIC` to its input topic. Stop the job to create a savepoint.
 
 ```sh
 make savepoint-stop JOB_ID="$JOB_ID"
 ```
 
-Gán đường dẫn in ra bởi Flink vào `SAVED_PATH`, rồi nộp lại với topic đã lưu.
+Set `SAVED_PATH` to the location printed by Flink, then submit the job again with its original topic.
 
 ```sh
 make submit TOPIC="$TOPIC" SAVEPOINT="$SAVED_PATH"
 make jobs
 ```
 
-Lệnh dừng giữ cửa sổ còn mở vì nó bỏ qua `--drain`. Ca restore đã kiểm dùng savepoint tạo với bộ operator UID hiện tại. Kiểm tra trạng thái job và checkpoint đã restore bằng [công cụ REST](operations.md#kiem-tra-flink).
+The stop command omits `--drain` to preserve open windows. The restore test used a savepoint created with the current operator UIDs. Check the job state and restored checkpoint through Flink REST. [Flink REST checks](operations.md#2-inspect-the-job-through-flink-rest)
 
-## 4. Tính lại và công bố KPI
+## 4. Recalculate and publish KPIs
 
-1. **Giải phóng slot, rồi nộp job replay.** Nếu job live đang chiếm slot của TaskManager, dừng nó bằng savepoint theo phần trên và giữ TaskManager chạy. Dùng topic đã tồn tại và database mới với tiền tố `replay_`. Job đọc từ offset sớm nhất còn giữ đến mốc cuối được lấy khi khởi chạy.
+1. **Free the slot and submit the replay job.** If the live job occupies the TaskManager slot, stop it with a savepoint and keep the TaskManager running. Use an existing Kafka topic and a new database with a `replay_` prefix. The job reads from the earliest retained offset to the end offset captured at startup.
 
    ```sh
    make submit TOPIC="$TOPIC" REPLAY_DB=replay_review
    make jobs
    ```
 
-2. **Đối chiếu theo wiki và phút UTC.** Đợi replay job báo `FINISHED`. So `main_count` với `replay_count` trong khoảng nửa mở `[start, end)`. Công cụ loại các phút cuối chỉ được chốt khi bounded source kết thúc.
+2. **Compare results by wiki and UTC minute.** Wait for the replay job to report `FINISHED`. Compare `main_count` and `replay_count` over the half-open range `[start, end)`. The comparison excludes trailing minutes that finalized only when the bounded source finished.
 
    ```sh
    python3 clickhouse/replay.py compare replay_review \
      --start 2020-01-02T10:00Z --end 2020-01-02T11:00Z
    ```
 
-3. **Công bố kết quả đã duyệt.** Dừng TaskManager của project, giữ JobManager chạy và gán Job ID của lượt replay đã hoàn tất vào `REPLAY_JOB_ID`.
+3. **Publish the approved results.** Stop the project's TaskManager, keep the JobManager running, and set `REPLAY_JOB_ID` to the ID of the completed replay job.
 
    ```sh
    docker compose stop taskmanager
@@ -62,4 +64,4 @@ Lệnh dừng giữ cửa sổ còn mở vì nó bỏ qua `--drain`. Ca restore 
    docker compose start taskmanager
    ```
 
-`publish` thay bảng KPI qua `EXCHANGE TABLES`. Các khóa ngoài tập kết quả replay được chọn vẫn giữ số đếm cũ. Bảng trước khi công bố được giữ lại dưới tên in ra bởi lệnh. Khi cần chạy tiếp job live, nộp lại job từ savepoint với topic cũ.
+`publish` swaps the KPI table with `EXCHANGE TABLES`. Keys outside the selected replay results retain their existing counts. The previous table is kept under the name printed by the command. To resume live processing, submit the job from the savepoint with its original topic.
