@@ -69,7 +69,7 @@ Run from the repository root with Docker Engine and Compose, GNU Make, and Pytho
    make jobs
    ```
 
-3. Set the Grafana credentials and run `make grafana-up`. Sign in as `admin` at <http://127.0.0.1:3000> and open **Vietnamese Wikipedia article edits**. [First-run credentials and port settings](docs/setup.md#3-mo-grafana)
+3. Set the Grafana credentials and run `make grafana-up`. Sign in as `admin` at <http://127.0.0.1:3000> and open **Vietnamese Wikipedia article edits**. [First-run credentials and port settings](docs/setup.md#3-open-grafana)
 
 ## Usage
 
@@ -92,13 +92,13 @@ docker compose --profile producer-service up -d --build producer-service
 
 Set the dashboard's UTC time range to the period you want to inspect. The panels show finalized edits per minute, their total, the peak minute, and the latest finalized minute in that range.
 
-The screenshot uses synthetic input from January 2, 2020. ClickHouse returned A, B, C, and late event D in detail, while the dashboard and the KPI table both showed **3 edits at 10:00 UTC**. [Event-by-event evidence](docs/data.md#4-doi-soat-mot-phut)
+The screenshot uses synthetic input from January 2, 2020. ClickHouse returned A, B, C, and late event D in detail, while the dashboard and the KPI table both showed **3 edits at 10:00 UTC**. [Event-by-event evidence](docs/data.md#4-verify-one-minute)
 
 ![Grafana shows three finalized edits at 10:00 UTC after late event D appears in ClickHouse detail](docs/images/grafana-after-late-event.png)
 
 ### Monitor or recover a job
 
-Use `scripts/flink_status.py` with the exact Job ID to inspect counters, watermark progress, and checkpoints. Checkpoints run every five seconds by default. The recovery guide covers TaskManager restart evidence, savepoint restore, and KPI publication from an isolated replay. [Operations](docs/operations.md) · [Recovery and replay](docs/recovery.md)
+Use `scripts/flink_status.py` with the exact Job ID to inspect counters, watermark progress, and checkpoints. Add `--watch` to monitor changes and get an alert when `future_events` increases. Checkpoints run every five seconds by default. The recovery guide covers TaskManager restart evidence, savepoint restore, and KPI publication from an isolated replay. [Operations](docs/operations.md) · [Recovery and replay](docs/recovery.md)
 
 ## Project Structure
 

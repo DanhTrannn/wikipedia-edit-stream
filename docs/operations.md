@@ -1,8 +1,8 @@
-# Vận hành và xử lý sự cố
+# Operations and troubleshooting
 
-Xem [cài đặt](setup.md) để khởi chạy stack và [recovery](recovery.md) khi cần dừng job có lưu state hoặc tính lại KPI.
+See the setup guide to start the stack. The recovery guide covers stopping with a savepoint and recalculating KPIs. [Setup](setup.md) · [Recovery](recovery.md)
 
-## 1. Kiểm tra nhanh
+## 1. Quick checks
 
 ```sh
 make ps
@@ -10,7 +10,7 @@ make jobs
 docker compose logs --tail=80 taskmanager clickhouse
 ```
 
-Kiểm tra Kafka và ClickHouse healthy, TaskManager đã đăng ký và đúng Job ID đang `RUNNING`. Khi có lỗi, xem **Exceptions** của job trên Flink UI. Với nguồn Wikimedia, dùng log của lần chạy `make live-smoke` hoặc log service liên tục.
+Check that Kafka and ClickHouse are healthy, a TaskManager is registered, and the expected Job ID is `RUNNING`. For job failures, open **Exceptions** in the Flink UI. For Wikimedia ingestion, check the output of `make live-smoke` or the continuous producer logs.
 
 ```sh
 docker compose --profile producer-service logs --tail=80 producer-service
@@ -18,9 +18,9 @@ docker compose --profile producer-service logs --tail=80 producer-service
 
 <a id="kiem-tra-flink"></a>
 
-## 2. Đọc trạng thái qua Flink REST
+## 2. Inspect the job through Flink REST
 
-Lấy Job ID từ Flink UI hoặc `make jobs` và gán vào `JOB_ID` trước khi chạy lệnh dưới đây.
+Copy the Job ID from the Flink UI or `make jobs` and assign it to `JOB_ID`.
 
 ```sh
 python3 scripts/flink_status.py \
@@ -28,29 +28,31 @@ python3 scripts/flink_status.py \
   --job-id "$JOB_ID"
 ```
 
-Lệnh lấy hai mẫu cách nhau 5 giây. Kết quả gồm trạng thái job, năm counter theo subtask attempt, số dòng nguồn phát, backlog Kafka nếu Flink báo, watermark, số restart và checkpoint gần nhất đã hoàn tất hoặc được khôi phục. Metric thiếu hiển thị `null`. Khi attempt đổi hoặc counter reset giữa hai mẫu, cần quan sát lại trước khi kết luận có tiến triển.
+The command takes two samples five seconds apart. It reports job state, five counters by subtask attempt, records emitted by the source, Kafka backlog when Flink exposes it, the watermark, restart count, and the latest completed and restored checkpoints. Unavailable metrics appear as `null`. If the attempt changes or a counter resets between samples, take another sample before drawing conclusions about progress.
 
-| Quan sát | Cách đọc |
+Add `--watch` to keep sampling. The script prints `ALERT future_events` to stderr when the counter increases or when a positive value first appears between samples from the same attempt. `future_events_delta` reports the observed increase and is `null` when the samples cannot be compared. Without `--watch`, the command returns exit code `3` on an observed increase or `2` if the job has stopped. If an alert fires, check the broker clock, the source timestamps, and the topic's timestamp configuration.
+
+| Observation | Meaning |
 | --- | --- |
-| `job_stopped` | Job đã dừng. Xem `job_state` và **Exceptions** nếu job thất bại. |
-| `kafka_backlog_without_source_progress` | Flink báo Kafka còn bản tin chờ nhưng số dòng nguồn phát đứng yên trong khoảng lấy mẫu. Kiểm tra source task và đường ghi phía sau. |
-| `waiting_for_input_no_observed_kafka_backlog` | Job đang chạy, output nguồn đứng yên và Flink không thấy backlog. Nguồn có thể đang thưa. |
-| `no_source_progress_backlog_unknown` | Output đứng yên và thiếu metric backlog. Kiểm tra thêm Kafka và producer. |
-| `input_advancing_without_watermark` | Nguồn đang phát dòng. Kiểm tra timestamp và các counter lọc để biết có event đủ mới cho watermark tiến hay chưa. |
-| `watermark_advancing` | Watermark đang tiến giữa hai mẫu. Đối chiếu mốc đó với cuối phút cần kiểm. |
+| `job_stopped` | The job has stopped. Check `job_state` and, for a failure, **Exceptions**. |
+| `kafka_backlog_without_source_progress` | Flink reports pending Kafka records and the source output count stayed flat between samples. Check the source task and the downstream writer. |
+| `waiting_for_input_no_observed_kafka_backlog` | The job is running, source output is flat, and Flink sees no pending records. The source may be quiet. |
+| `no_source_progress_backlog_unknown` | Source output is flat and the backlog metric is unavailable. Check Kafka and the producer. |
+| `input_advancing_without_watermark` | The source is emitting records. Check timestamps and filter counters for newer accepted events that could advance the watermark. |
+| `watermark_advancing` | The watermark moved between samples. Compare it with the end of the minute you are checking. |
 
 <a id="doi-soat-clickhouse"></a>
 
-## 3. Đối soát bằng ClickHouse
+## 3. Verify results in ClickHouse
 
-Log `Kafka ACK` xác nhận bản tin đã tới Kafka. Để kiểm tra tiếp, dùng `event_id` trong log truy vấn bảng chi tiết. Ví dụ dưới đây dùng A từ [ca đối soát](data.md#4-doi-soat-mot-phut).
+A `Kafka ACK` log entry confirms that Kafka received the record. Query the detail table with the logged `event_id` to check the next stage. The example uses A from the verification fixture. [Fixture](data.md#4-verify-one-minute)
 
 ```sh
 docker compose exec -T clickhouse clickhouse-client --user smoke_admin --query \
   "SELECT event_id, event_time FROM smoke.wiki_events FINAL WHERE event_id = 'A'"
 ```
 
-So sánh Grafana và bảng KPI trong cùng khoảng UTC. Ảnh dashboard có một điểm `10:00 UTC` ngày 02/01/2020 với giá trị `3`.
+Compare Grafana and the KPI table over the same UTC range. The dashboard screenshot shows a count of `3` at `10:00 UTC` on January 2, 2020.
 
 ```sh
 docker compose exec -T clickhouse clickhouse-client --user smoke_admin --query \
@@ -58,21 +60,24 @@ docker compose exec -T clickhouse clickhouse-client --user smoke_admin --query \
    WHERE wiki = 'viwiki' AND window_start = '2020-01-02 10:00:00'"
 ```
 
-## 4. Xử lý sự cố
+<a id="4-xu-ly-su-co"></a>
 
-| Hiện tượng | Kiểm tra tiếp |
+## 4. Troubleshooting
+
+| Symptom | What to check |
 | --- | --- |
-| Producer ACK nhưng ClickHouse chưa có ID | So topic producer với topic của job. Kiểm tra source task, backlog Kafka và lỗi ClickHouse trong **Exceptions**. |
-| Có dòng chi tiết, chưa có KPI của phút | So event time với phút UTC và xem watermark đã qua cuối cửa sổ chưa. Nguồn thưa có thể để phút cuối mở. |
-| SQL có KPI, Grafana trống | Kiểm tra khoảng UTC đang chọn, data source ClickHouse và tài khoản `grafana_reader`. Khi dùng volume cũ, dùng lại password đã cấp hoặc đổi theo [hướng dẫn setup](setup.md#3-mo-grafana). |
-| ClickHouse unhealthy | Kiểm tra log init, hai bảng đích và password `flink_writer`. Init script chạy trên volume mới. Volume đã có cần cập nhật schema hoặc quyền qua phiên quản trị local. |
-| Producer báo cursor hỏng hoặc sai stream/topic | Kiểm tra volume `producer-cursor`. Dùng đúng project, stream và topic của cursor. Nếu cần đổi topic, chọn project riêng để bắt đầu với cursor riêng. |
+| Kafka acknowledges an edit and its ID has yet to appear in ClickHouse | Match the producer topic to the job topic. Check the source task, Kafka backlog, and ClickHouse errors under **Exceptions**. |
+| Detail rows exist and the minute has yet to appear in the KPI table | Match the event time to the UTC minute and check whether the watermark passed the end of the window. A quiet source can leave the latest minute open. |
+| SQL returns a KPI row and Grafana is blank | Check the selected UTC range, the ClickHouse data source, and the `grafana_reader` account. For an existing volume, reuse the original password or follow the rotation instructions. [Grafana setup](setup.md#3-open-grafana) |
+| ClickHouse is unhealthy | Check the initialization logs, both destination tables, and the `flink_writer` password. Initialization scripts run on new volumes. Use a local administrator session for schema or permission changes on an existing volume. |
+| The producer reports an invalid cursor or a stream/topic mismatch | Check the `producer-cursor` volume. Use the project, stream, and topic associated with that cursor. To change topics, use a separate project with its own cursor. |
+| The producer exhausted its restart attempts | Check the logs for HTTP, SSE frame, or cursor errors. Fix the cause and run `docker compose --profile producer-service start producer-service`. |
 
-## 5. Dừng stack và giữ dữ liệu
+## 5. Stop the stack and keep its data
 
 ```sh
 docker compose --project-name "${COMPOSE_PROJECT_NAME:?Set the project name}" \
   --profile grafana --profile producer-service down
 ```
 
-Lệnh trên dừng và gỡ container của project, đồng thời giữ named volumes. Khi cần tiếp tục đúng state và offset của job, tạo savepoint trước khi dừng stack. Danh sách volume nằm trong [kiến trúc](architecture.md#quyen-va-trien-khai).
+The command stops and removes the project's containers and keeps its named volumes. If you need to resume with the same state and offsets, create a savepoint before stopping the stack. [Volumes](architecture.md#4-access-and-deployment)
