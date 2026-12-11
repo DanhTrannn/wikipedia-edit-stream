@@ -1,5 +1,6 @@
 import base64
 from http.client import IncompleteRead
+from functools import partial
 import json
 import os
 import time
@@ -7,6 +8,10 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from pyflink.common import Types
+from pyflink.common.serialization import SimpleStringSchema
+from pyflink.datastream.connectors.base import DeliveryGuarantee
+from pyflink.datastream.connectors.kafka import KafkaRecordSerializationSchema, KafkaSink
 from pyflink.datastream.data_stream import DataStreamSink
 from pyflink.datastream.functions import MapFunction
 from pyflink.java_gateway import get_gateway
@@ -14,6 +19,10 @@ from pyflink.java_gateway import get_gateway
 from schema import FIELDS
 
 TABLES = {"wiki_events", "wiki_metrics_1m"}
+OUTPUT_TOPICS = {
+    "wiki_events": "wiki-output-events",
+    "wiki_metrics_1m": "wiki-output-minutes",
+}
 INSERT_RETRY_DELAYS = (1, 2, 4, 4, 4, 4, 4)
 RETRYABLE_HTTP_STATUS = {408, 429, 502, 503, 504}
 
@@ -21,6 +30,28 @@ RETRYABLE_HTTP_STATUS = {408, 429, 502, 503, 504}
 def encode_row(value: dict, table: str) -> str:
     row = {key: value[key] for key in FIELDS} if table == "wiki_events" else value
     return json.dumps(row, separators=(",", ":"), ensure_ascii=False)
+
+
+def add_kafka_output(stream, table: str, bootstrap: str, input_topic: str) -> None:
+    topic = OUTPUT_TOPICS[table]
+    serializer = (
+        KafkaRecordSerializationSchema.builder()
+        .set_topic(topic)
+        .set_value_serialization_schema(SimpleStringSchema())
+        .build()
+    )
+    sink = (
+        KafkaSink.builder()
+        .set_bootstrap_servers(bootstrap)
+        .set_record_serializer(serializer)
+        .set_delivery_guarantee(DeliveryGuarantee.EXACTLY_ONCE)
+        .set_transactional_id_prefix(f"wiki-{input_topic}-{topic}")
+        .set_property("transaction.timeout.ms", "600000")
+        .build()
+    )
+    encoded = stream.map(partial(encode_row, table=table), Types.STRING())
+    encoded.name(f"encode-{topic}").uid(f"encode-{topic}")
+    encoded.sink_to(sink).name(topic).uid(topic).set_parallelism(1)
 
 
 class WriteRows(MapFunction):

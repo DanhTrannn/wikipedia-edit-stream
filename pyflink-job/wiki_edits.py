@@ -23,7 +23,7 @@ from operators import (
     ScopeFilter,
 )
 from schema import parse_event as parse_event
-from sink import WriteRows, add_discarding_sink
+from sink import OUTPUT_TOPICS, WriteRows, add_discarding_sink, add_kafka_output
 
 WATERMARK_DELAY_SECONDS = 30
 
@@ -36,11 +36,16 @@ def main() -> None:
         "--future-skew-seconds", type=int, default=os.environ.get("FUTURE_EVENT_SKEW_SECONDS", "15")
     )
     parser.add_argument("--replay-database")
+    parser.add_argument("--kafka-output", action="store_true")
     args = parser.parse_args()
     if not 0 <= args.future_skew_seconds <= WATERMARK_DELAY_SECONDS:
         parser.error(f"--future-skew-seconds must be between 0 and {WATERMARK_DELAY_SECONDS}")
     topic = args.topic
     replay = args.replay_database
+    if args.kafka_output and (replay is not None or not args.checkpoint):
+        parser.error("--kafka-output requires a checkpointed streaming job")
+    if args.kafka_output and topic in OUTPUT_TOPICS.values():
+        parser.error("--kafka-output requires a separate input topic")
     if replay is not None and not re.fullmatch(r"replay_[a-z0-9_]{1,48}", replay):
         parser.error(
             "replay database must be named replay_<lowercase letters, digits, or underscores>"
@@ -108,14 +113,18 @@ def main() -> None:
         .name("finalized-minute-kpi")
         .uid("finalized-minute-kpi")
     )
-    detail_rows = timed.map(WriteRows("wiki_events", database), Types.PICKLED_BYTE_ARRAY())
-    detail_rows.name("write-wiki-events").uid("write-wiki-events")
-    add_discarding_sink(detail_rows, "clickhouse-wiki-events").set_parallelism(1)
-    metric_rows = metrics.map(
-        WriteRows("wiki_metrics_1m", database), Types.PICKLED_BYTE_ARRAY()
-    )
-    metric_rows.name("write-wiki-metrics").uid("write-wiki-metrics")
-    add_discarding_sink(metric_rows, "clickhouse-wiki-metrics").set_parallelism(1)
+    if args.kafka_output:
+        add_kafka_output(timed, "wiki_events", bootstrap, topic)
+        add_kafka_output(metrics, "wiki_metrics_1m", bootstrap, topic)
+    else:
+        detail_rows = timed.map(WriteRows("wiki_events", database), Types.PICKLED_BYTE_ARRAY())
+        detail_rows.name("write-wiki-events").uid("write-wiki-events")
+        add_discarding_sink(detail_rows, "clickhouse-wiki-events").set_parallelism(1)
+        metric_rows = metrics.map(
+            WriteRows("wiki_metrics_1m", database), Types.PICKLED_BYTE_ARRAY()
+        )
+        metric_rows.name("write-wiki-metrics").uid("write-wiki-metrics")
+        add_discarding_sink(metric_rows, "clickhouse-wiki-metrics").set_parallelism(1)
 
     late_events = (
         metrics.get_side_output(LATE)

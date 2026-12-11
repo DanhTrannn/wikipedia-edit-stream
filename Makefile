@@ -8,6 +8,7 @@ override export CHECKPOINT := $(value CHECKPOINT)
 override export SAVEPOINT := $(value SAVEPOINT)
 override export JOB_ID := $(value JOB_ID)
 override export REPLAY_DB := $(value REPLAY_DB)
+override export KAFKA_OUTPUT := $(value KAFKA_OUTPUT)
 
 ifneq ($(strip $(CLICKHOUSE_PASSWORD)),)
 export CLICKHOUSE_PASSWORD
@@ -55,6 +56,7 @@ help:
 	  'make savepoint-stop JOB_ID=id  Stop the job without draining open windows' \
 	  'make submit TOPIC=name SAVEPOINT=path  Restore with the original Kafka topic' \
 	  'make submit TOPIC=name REPLAY_DB=replay_name  Read retained Kafka offsets into a fresh replay database' \
+	  'make submit TOPIC=name KAFKA_OUTPUT=1  Use the isolated Kafka-output experiment' \
 	  'python3 clickhouse/replay.py --help  Prepare, compare, and explicitly publish replayed KPIs' \
 	  'make jobs               Show Flink jobs' \
 	  'make grafana-up         Provision the reader and start Grafana after make up' \
@@ -112,6 +114,18 @@ submit:
 	  0) checkpoint_arg=--no-checkpoint ;; \
 	  *) echo 'CHECKPOINT must be empty, 0, or 1' >&2; exit 2 ;; \
 	esac
+	output_arg=
+	case "$$KAFKA_OUTPUT" in \
+	  '') ;; \
+	  1) \
+	    [ -z "$$REPLAY_DB" ] && [ "$$checkpoint_arg" = --checkpoint ] || { \
+	      echo 'KAFKA_OUTPUT=1 requires a checkpointed streaming job' >&2; exit 2; }; \
+	    case "$$TOPIC" in wiki-output-events|wiki-output-minutes) \
+	      echo 'Use a separate input topic for KAFKA_OUTPUT=1' >&2; exit 2;; \
+	    esac; \
+	    output_arg=--kafka-output ;; \
+	  *) echo 'KAFKA_OUTPUT must be empty or 1' >&2; exit 2 ;; \
+	esac
 	for service in kafka jobmanager taskmanager clickhouse; do \
 	  container=$$(docker compose ps --status running -q "$$service"); \
 	  [ -n "$$container" ] || { echo "Stack is not ready ($$service); run make up first" >&2; exit 2; }; \
@@ -124,6 +138,14 @@ submit:
 	else
 	  set --
 	  if [ -n "$$SAVEPOINT" ]; then set -- -s "$$SAVEPOINT"; fi
+	  if [ -n "$$output_arg" ]; then \
+	    docker compose exec -T clickhouse sh -ec \
+	      'test -r /opt/wiki/kafka-output.sql || { echo "Start the lab with compose.kafka-output.yaml" >&2; exit 2; }; \
+	       clickhouse-client --multiquery < /opt/wiki/kafka-output.sql'; \
+	    for target in wiki-output-events wiki-output-minutes; do \
+	      docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$target" --partitions 1 --replication-factor 1; \
+	    done; \
+	  fi
 	  docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$TOPIC" --partitions 1 --replication-factor 1
-	  docker compose exec -T jobmanager flink run -d "$$@" -py $(PYFLINK_JOB) -pyfs $(PYFLINK_FILES) --topic "$$TOPIC" $$checkpoint_arg
+	  docker compose exec -T jobmanager flink run -d "$$@" -py $(PYFLINK_JOB) -pyfs $(PYFLINK_FILES) --topic "$$TOPIC" $$checkpoint_arg $$output_arg
 	fi
