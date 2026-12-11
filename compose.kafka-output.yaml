@@ -1,5 +1,0 @@
-services:
-  clickhouse:
-    volumes:
-      - ./clickhouse/kafka-output/config.xml:/etc/clickhouse-server/config.d/wiki-kafka.xml:ro
-      - ./clickhouse/kafka-output/init.sql:/opt/wiki/kafka-output.sql:ro
