@@ -15,6 +15,8 @@ from pyflink.datastream.state import StateTtlConfig, ValueStateDescriptor
 from schema import parse_event
 
 LATE = OutputTag("late-events", Types.PICKLED_BYTE_ARRAY())
+MINUTE_MS = 60_000
+MIN_WATERMARK = -(2**63)
 
 
 class ParseEvents(ProcessFunction):
@@ -73,6 +75,38 @@ class Deduplicate(KeyedProcessFunction):
 class EventTimestampAssigner(TimestampAssigner):
     def extract_timestamp(self, event, _record_timestamp):
         return event["event_time_ms"]
+
+
+class ProtectFinalizedMinutes(KeyedProcessFunction):
+    def __init__(self, finalized_through):
+        self.finalized_through = finalized_through
+
+    def open(self, runtime_context):
+        self.closed = runtime_context.get_state(
+            ValueStateDescriptor("finalized-through", Types.LONG())
+        )
+        self.late = runtime_context.get_metrics_group().counter("late_events")
+
+    def closed_through(self, timers):
+        saved = self.closed.value()
+        return max(
+            self.finalized_through,
+            MIN_WATERMARK if saved is None else saved,
+            timers.current_watermark(),
+        )
+
+    def process_element(self, event, context):
+        end = (event["event_time_ms"] // MINUTE_MS + 1) * MINUTE_MS - 1
+        timers = context.timer_service()
+        if end <= self.closed_through(timers):
+            self.late.inc()
+        else:
+            timers.register_event_time_timer(end)
+            yield event
+
+    def on_timer(self, timestamp, context):
+        self.closed.update(max(timestamp, self.closed_through(context.timer_service())))
+        return ()
 
 
 class CountEdits(AggregateFunction):

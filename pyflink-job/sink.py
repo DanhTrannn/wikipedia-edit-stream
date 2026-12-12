@@ -60,6 +60,7 @@ class WriteRows(MapFunction):
             raise ValueError("unknown ClickHouse table")
         self.table = table
         self.database = database
+        self.protect_kpi = database == "wiki" and table == "wiki_metrics_1m"
 
     def open(self, runtime_context):
         base_url = os.environ["CLICKHOUSE_URL"].rstrip("/")
@@ -68,17 +69,34 @@ class WriteRows(MapFunction):
             password = password_file.read().strip()
         credentials = base64.b64encode(f"{user}:{password}".encode()).decode("ascii")
         self.headers = {"Authorization": f"Basic {credentials}", "Content-Type": "application/json"}
-        self.url = f"{base_url}/?" + urlencode(
-            {
-                "query": f"INSERT INTO {self.database}.{self.table} FORMAT JSONEachRow",
-                "wait_end_of_query": 1,
-            }
-        )
+        insert = f"INSERT INTO {self.database}.{self.table}"
+        if self.protect_kpi:
+            insert += (
+                " SELECT {incoming_wiki:String}, toDateTime64({incoming_minute:String}, 3, 'UTC'), "
+                "{incoming_count:UInt64} "
+                "WHERE NOT EXISTS (SELECT 1 FROM wiki.wiki_metrics_1m "
+                "WHERE wiki = {incoming_wiki:String} "
+                "AND window_start = toDateTime64({incoming_minute:String}, 3, 'UTC'))"
+            )
+        else:
+            insert += " FORMAT JSONEachRow"
+        self.url = f"{base_url}/?" + urlencode({"query": insert, "wait_end_of_query": 1})
         self.retries = runtime_context.get_metrics_group().counter("clickhouse_retries")
 
     def map(self, value):
-        payload = (encode_row(value, self.table) + "\n").encode()
-        request = Request(self.url, data=payload, headers=self.headers, method="POST")
+        url = self.url
+        if self.protect_kpi:
+            url += "&" + urlencode(
+                {
+                    "param_incoming_wiki": value["wiki"],
+                    "param_incoming_minute": value["window_start"],
+                    "param_incoming_count": value["edit_count"],
+                }
+            )
+            payload = b""
+        else:
+            payload = (encode_row(value, self.table) + "\n").encode()
+        request = Request(url, data=payload, headers=self.headers, method="POST")
         for delay in (*INSERT_RETRY_DELAYS, None):
             try:
                 with urlopen(request, timeout=5) as response:

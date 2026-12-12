@@ -20,3 +20,4 @@ ORDER BY (wiki, window_start);
 
 GRANT INSERT ON wiki.wiki_events TO flink_writer;
 GRANT INSERT ON wiki.wiki_metrics_1m TO flink_writer;
+GRANT SELECT(wiki, window_start) ON wiki.wiki_metrics_1m TO flink_writer;

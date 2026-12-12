@@ -14,12 +14,14 @@ from pyflink.datastream.window import TumblingEventTimeWindows
 
 from operators import (
     LATE,
+    MIN_WATERMARK,
     AttachWindow,
     CountEdits,
     CountLate,
     Deduplicate,
     EventTimestampAssigner,
     ParseEvents,
+    ProtectFinalizedMinutes,
     ScopeFilter,
 )
 from sink import OUTPUT_TOPICS, WriteRows, add_discarding_sink, add_kafka_output
@@ -36,6 +38,7 @@ def main() -> None:
     )
     parser.add_argument("--replay-database")
     parser.add_argument("--kafka-output", action="store_true")
+    parser.add_argument("--finalized-through", type=int, default=MIN_WATERMARK)
     args = parser.parse_args()
     if not 0 <= args.future_skew_seconds <= WATERMARK_DELAY_SECONDS:
         parser.error(f"--future-skew-seconds must be between 0 and {WATERMARK_DELAY_SECONDS}")
@@ -100,8 +103,16 @@ def main() -> None:
         .with_timestamp_assigner(EventTimestampAssigner())
     ).uid("assign-event-time")
 
+    on_time = timed
+    if replay is None:
+        on_time = (
+            timed.key_by(lambda event: event["wiki"], Types.STRING())
+            .process(ProtectFinalizedMinutes(args.finalized_through))
+            .name("protect-finalized-minutes")
+            .uid("protect-finalized-minutes")
+        )
     windows = (
-        timed.key_by(lambda event: event["wiki"], Types.STRING())
+        on_time.key_by(lambda event: event["wiki"], Types.STRING())
         .window(TumblingEventTimeWindows.of(Time.minutes(1)))
         .allowed_lateness(0)
         .side_output_late_data(LATE)

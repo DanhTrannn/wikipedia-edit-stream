@@ -74,11 +74,21 @@ if [ -n "$kafka_output" ]; then
     test -r /opt/wiki/kafka-output.sql || { echo "Refresh the stack with make up first." >&2; exit 2; }
     clickhouse-client --multiquery < /opt/wiki/kafka-output.sql
   '
+  database=wiki_kafka
+else
+  docker compose exec -T clickhouse clickhouse-client --query \
+    'GRANT SELECT(wiki, window_start) ON wiki.wiki_metrics_1m TO flink_writer'
+  database=wiki
 fi
 kafka_topics --create --if-not-exists --topic "$topic" --partitions 1 --replication-factor 1
 
 set --
 if [ -n "$kafka_output" ]; then set -- "$kafka_output"; fi
+if [ -n "$savepoint" ]; then
+  finalized_through=$(docker compose exec -T clickhouse clickhouse-client --query \
+    "SELECT toUnixTimestamp64Milli(max(window_start)) + 59999 FROM $database.wiki_metrics_1m HAVING count() > 0")
+  if [ -n "$finalized_through" ]; then set -- "$@" --finalized-through "$finalized_through"; fi
+fi
 set -- -py "$job_dir/wiki_edits.py" -pyfs "$python_files" --topic "$topic" "$checkpoint" "$@"
 if [ -n "$savepoint" ]; then set -- -s "$savepoint" "$@"; fi
 exec docker compose exec -T jobmanager flink run -d "$@"
