@@ -266,8 +266,9 @@ def run(args: argparse.Namespace, stop: threading.Event) -> int:
     try:
         while not should_stop():
             headers = {"Accept": "text/event-stream", "User-Agent": user_agent}
-            if cursor and cursor.latest is not None:
-                headers["Last-Event-ID"] = cursor.latest.encode("utf-8")
+            resume_from = cursor.latest if cursor else None
+            if resume_from is not None:
+                headers["Last-Event-ID"] = resume_from.encode("utf-8")
             request = urllib.request.Request(stream_url, headers=headers)
             try:
                 with urllib.request.urlopen(request, timeout=timeout(15.0)) as response:
@@ -297,11 +298,18 @@ def run(args: argparse.Namespace, stop: threading.Event) -> int:
             except KafkaPublishError:
                 if not cursor:
                     raise
-                LOGGER.warning("Kafka delivery uncertain; reconnecting in %gs", backoff)
+                LOGGER.warning(
+                    "Kafka delivery uncertain; reconnecting %s in %gs",
+                    "from the last usable cursor"
+                    if cursor.latest is not None
+                    else "without an SSE cursor; an edit may be missing",
+                    backoff,
+                )
             except urllib.error.HTTPError as error:
                 error.close()
                 if 400 <= error.code < 500 and error.code not in {408, 429}:
-                    raise RuntimeError(f"SSE connection rejected (HTTP {error.code})") from None
+                    request_type = "resume request" if resume_from is not None else "connection"
+                    raise RuntimeError(f"SSE {request_type} rejected (HTTP {error.code})") from None
                 if not stop.is_set():
                     LOGGER.warning("SSE HTTP %d; reconnecting in %gs", error.code, backoff)
             except (OSError, IncompleteRead) as error:

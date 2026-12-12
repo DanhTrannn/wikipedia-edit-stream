@@ -6,6 +6,7 @@ import logging
 import sys
 import threading
 from types import SimpleNamespace
+from urllib.error import HTTPError
 
 import pytest
 
@@ -196,3 +197,50 @@ def test_poison_frame_is_logged_and_incomplete_read_reconnects(tmp_path, monkeyp
     assert "rejected_frames=1" in caplog.text
     assert "IncompleteRead" in caplog.text
     assert "private-" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("saved", "warning", "rejection"),
+    [
+        (None, "without an SSE cursor", "SSE connection rejected"),
+        ("saved", "from the last usable cursor", "SSE resume request rejected"),
+    ],
+)
+def test_uncertain_first_publish_and_rejected_reconnect(
+    tmp_path, monkeypatch, caplog, saved, warning, rejection
+):
+    args = argparse.Namespace(
+        bootstrap_servers="broker",
+        topic="topic",
+        stream_url="https://example.invalid/sse",
+        cursor_file=tmp_path / "cursor.json",
+        duration=0,
+        max_events=0,
+        ack_timeout=1,
+    )
+    if saved:
+        producer.save_cursor(args.cursor_file, args.stream_url, args.topic, saved)
+    stop = threading.Event()
+    headers = []
+
+    def connect(request, timeout):
+        headers.append(request.get_header("Last-event-id"))
+        if len(headers) == 1:
+            return nullcontext(["id: unacked\n", f"data: {json.dumps(edit())}\n", "\n"])
+        raise HTTPError(request.full_url, 410, "Gone", {}, None)
+
+    def fail(*_args):
+        raise TimeoutError
+
+    monkeypatch.setenv("WIKIMEDIA_CONTACT", "ops@example.invalid")
+    monkeypatch.setitem(
+        sys.modules, "confluent_kafka", SimpleNamespace(Producer=lambda _opts: object())
+    )
+    monkeypatch.setattr(producer.urllib.request, "urlopen", connect)
+    monkeypatch.setattr(producer, "publish_with_ack", fail)
+    monkeypatch.setattr(stop, "wait", lambda _timeout: False)
+    with pytest.raises(RuntimeError, match=rejection):
+        producer.run(args, stop)
+    assert headers == [saved.encode() if saved else None] * 2
+    assert producer.load_cursor(args.cursor_file, args.stream_url, args.topic) == saved
+    assert warning in caplog.text and "unacked" not in caplog.text
