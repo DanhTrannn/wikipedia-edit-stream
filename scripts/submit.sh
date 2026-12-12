@@ -52,9 +52,25 @@ for service in kafka jobmanager taskmanager clickhouse; do
   container=$(docker compose ps --status running -q "$service")
   [ -n "$container" ] || fail "Stack is not ready ($service). Run make up first."
 done
+exec 9>"${TMPDIR:-/tmp}/wiki-flink-submit-$container.lock"
+flock -n 9 || fail 'Another Flink submission is in progress for this stack'
+
+jobs=$(docker compose exec -T jobmanager curl -fsS http://127.0.0.1:8081/jobs/overview)
+active=$(printf '%s' "$jobs" | python3 -c '
+import json
+import sys
+
+terminal = {"FINISHED", "FAILED", "CANCELED", "SUSPENDED"}
+print(sum(job["state"] not in terminal for job in json.load(sys.stdin)["jobs"]))
+')
+[ "$active" = 0 ] || fail 'Stop the active Flink job with a savepoint before submitting another'
 
 kafka_topics() {
   docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 "$@"
+}
+
+clickhouse_query() {
+  docker compose exec -T clickhouse clickhouse-client --query "$1"
 }
 
 job_dir=/opt/flink/local-job
@@ -66,6 +82,18 @@ if [ -n "$replay_db" ]; then
     -pyfs "$python_files" --topic "$topic" --replay-database "$replay_db"
 fi
 
+database=wiki
+if [ -n "$kafka_output" ]; then database=wiki_kafka; fi
+if [ -z "$savepoint" ]; then
+  for table in wiki_events wiki_metrics_1m; do
+    exists=$(clickhouse_query "EXISTS TABLE $database.$table")
+    if [ "$exists" = 1 ]; then
+      first_row=$(clickhouse_query "SELECT 1 FROM $database.$table LIMIT 1")
+      [ -z "$first_row" ] ||
+        fail "Live destination $database already has data. Restore a savepoint or submit an isolated replay."
+    fi
+  done
+fi
 if [ -n "$kafka_output" ]; then
   for target in wiki-output-events wiki-output-minutes; do
     kafka_topics --create --if-not-exists --topic "$target" --partitions 1 --replication-factor 1
@@ -74,18 +102,15 @@ if [ -n "$kafka_output" ]; then
     test -r /opt/wiki/kafka-output.sql || { echo "Refresh the stack with make up first." >&2; exit 2; }
     clickhouse-client --multiquery < /opt/wiki/kafka-output.sql
   '
-  database=wiki_kafka
 else
-  docker compose exec -T clickhouse clickhouse-client --query \
-    'GRANT SELECT(wiki, window_start) ON wiki.wiki_metrics_1m TO flink_writer'
-  database=wiki
+  clickhouse_query 'GRANT SELECT(wiki, window_start) ON wiki.wiki_metrics_1m TO flink_writer'
 fi
 kafka_topics --create --if-not-exists --topic "$topic" --partitions 1 --replication-factor 1
 
 set --
 if [ -n "$kafka_output" ]; then set -- "$kafka_output"; fi
 if [ -n "$savepoint" ]; then
-  finalized_through=$(docker compose exec -T clickhouse clickhouse-client --query \
+  finalized_through=$(clickhouse_query \
     "SELECT toUnixTimestamp64Milli(max(window_start)) + 59999 FROM $database.wiki_metrics_1m HAVING count() > 0")
   if [ -n "$finalized_through" ]; then set -- "$@" --finalized-through "$finalized_through"; fi
 fi
