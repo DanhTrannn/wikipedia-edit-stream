@@ -22,3 +22,17 @@ jobs:
       - run: ruff check producer pyflink-job clickhouse scripts tests/unit
       - run: ruff format --check producer pyflink-job clickhouse scripts tests/unit
       - run: python -m pytest
+  configuration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check shell syntax
+        run: |
+          for script in scripts/*.sh clickhouse/*.sh clickhouse/init/*.sh; do
+            sh -n "$script"
+          done
+      - name: Validate Compose configuration
+        env:
+          COMPOSE_DISABLE_ENV_FILE: '1'
+          CLICKHOUSE_PASSWORD: '0000000000000000000000000000000000000000000000000000000000000000'
+        run: docker compose --profile '*' config --quiet
