@@ -1,12 +1,9 @@
 import base64
-from http.client import IncompleteRead
 from functools import partial
 import json
 import os
-import time
-from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from pyflink.common import Types
 from pyflink.common.serialization import SimpleStringSchema
@@ -16,6 +13,7 @@ from pyflink.datastream.data_stream import DataStreamSink
 from pyflink.datastream.functions import MapFunction
 from pyflink.java_gateway import get_gateway
 
+from http_insert import insert_with_retry
 from schema import FIELDS
 
 TABLES = {"wiki_events", "wiki_metrics_1m"}
@@ -23,8 +21,6 @@ OUTPUT_TOPICS = {
     "wiki_events": "wiki-output-events",
     "wiki_metrics_1m": "wiki-output-minutes",
 }
-INSERT_RETRY_DELAYS = (1, 2, 4, 4, 4, 4, 4)
-RETRYABLE_HTTP_STATUS = {408, 429, 502, 503, 504}
 
 
 def encode_row(value: dict, table: str) -> str:
@@ -97,29 +93,8 @@ class WriteRows(MapFunction):
         else:
             payload = (encode_row(value, self.table) + "\n").encode()
         request = Request(url, data=payload, headers=self.headers, method="POST")
-        for delay in (*INSERT_RETRY_DELAYS, None):
-            try:
-                with urlopen(request, timeout=5) as response:
-                    response.read()
-                return value
-            except HTTPError as error:
-                code = error.headers.get("X-ClickHouse-Exception-Code", "")
-                diagnostic = f"HTTP {error.code}"
-                if code.isascii() and code.isdecimal():
-                    diagnostic += f", ClickHouse code {code}"
-                error.close()
-                if error.code not in RETRYABLE_HTTP_STATUS:
-                    raise RuntimeError(
-                        f"ClickHouse {self.table} insert rejected ({diagnostic})"
-                    ) from None
-            except (URLError, ConnectionError, TimeoutError, IncompleteRead) as error:
-                diagnostic = type(error).__name__
-            if delay is None:
-                raise RuntimeError(
-                    f"ClickHouse {self.table} insert retries exhausted ({diagnostic})"
-                )
-            self.retries.inc()
-            time.sleep(delay)
+        insert_with_retry(request, self.table, self.retries.inc)
+        return value
 
 
 def add_discarding_sink(stream, name):

@@ -11,6 +11,10 @@ EVENT_TIME = re.compile(
 )
 
 
+def is_future_event(event_time_ms: int, kafka_timestamp_ms: int, allowed_skew_ms: int) -> bool:
+    return event_time_ms > kafka_timestamp_ms + allowed_skew_ms
+
+
 def reject_json_constant(_value: str) -> None:
     raise ValueError("invalid JSON number")
 

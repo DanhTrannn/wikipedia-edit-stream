@@ -74,7 +74,7 @@ clickhouse_query() {
 }
 
 job_dir=/opt/flink/local-job
-python_files="$job_dir/schema.py,$job_dir/operators.py,$job_dir/sink.py"
+python_files="$job_dir/schema.py,$job_dir/operators.py,$job_dir/sink.py,$job_dir/http_insert.py"
 if [ -n "$replay_db" ]; then
   kafka_topics --describe --topic "$topic"
   python3 clickhouse/replay.py prepare "$replay_db" --topic "$topic"

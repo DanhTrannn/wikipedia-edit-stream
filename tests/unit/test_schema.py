@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from schema import parse_event
+from schema import is_future_event, parse_event
 
 
 def raw(**fields):
@@ -65,3 +65,12 @@ def test_accepts_clickhouse_range_boundaries_after_utc_conversion(timestamp, utc
 )
 def test_rejects_outside_data_contract(payload):
     assert parse_event(payload) is None
+
+
+@pytest.mark.parametrize("allowed_skew_ms", [0, 5_000, 15_000, 30_000])
+def test_future_skew_uses_the_kafka_timestamp_and_includes_the_boundary(allowed_skew_ms):
+    kafka_timestamp_ms = 1577959205000
+    assert not is_future_event(kafka_timestamp_ms - 1, kafka_timestamp_ms, allowed_skew_ms)
+    boundary = kafka_timestamp_ms + allowed_skew_ms
+    assert not is_future_event(boundary, kafka_timestamp_ms, allowed_skew_ms)
+    assert is_future_event(boundary + 1, kafka_timestamp_ms, allowed_skew_ms)

@@ -12,7 +12,7 @@ from pyflink.datastream.functions import (
 from pyflink.datastream.output_tag import OutputTag
 from pyflink.datastream.state import StateTtlConfig, ValueStateDescriptor
 
-from schema import parse_event
+from schema import is_future_event, parse_event
 
 LATE = OutputTag("late-events", Types.PICKLED_BYTE_ARRAY())
 MINUTE_MS = 60_000
@@ -45,7 +45,9 @@ class ScopeFilter(ProcessFunction):
     def process_element(self, event, _context):
         if event["wiki"] != "viwiki" or event["namespace"] != 0 or event["type"] != "edit":
             self.filtered.inc()
-        elif event["event_time_ms"] > event["kafka_timestamp_ms"] + self.future_skew_ms:
+        elif is_future_event(
+            event["event_time_ms"], event["kafka_timestamp_ms"], self.future_skew_ms
+        ):
             self.future.inc()
         else:
             yield event
