@@ -10,7 +10,14 @@ from urllib.parse import urlencode
 from urllib.request import urlopen
 
 
-COUNTERS = ("invalid_events", "filtered_events", "duplicate_events", "late_events", "future_events")
+COUNTERS = (
+    "invalid_events",
+    "filtered_events",
+    "duplicate_events",
+    "late_events",
+    "future_events",
+    "clickhouse_retries",
+)
 STOPPED = {"FAILED", "CANCELED", "FINISHED", "SUSPENDED"}
 
 
@@ -101,6 +108,14 @@ def metric_deltas(before, rows, name, *, first_observation_from_zero=False):
     return deltas
 
 
+def stalled_source_subtasks(before, sources):
+    return [
+        {"vertex": row["vertex"], "subtask": row["subtask"], "pending_records": lag}
+        for row, emitted in zip(sources, metric_deltas(before, sources, "numRecordsOut"))
+        if emitted == 0 and (lag := row["metrics"].get("pendingRecords")) is not None and lag > 0
+    ]
+
+
 def classify(before: dict, after: dict) -> str:
     if after["job_state"] in STOPPED:
         return "job_stopped"
@@ -108,17 +123,19 @@ def classify(before: dict, after: dict) -> str:
         return "job_transitioning"
     sources = [row for row in after["subtasks"] if row["source"]]
     windows = [row for row in after["subtasks"] if row["window"]]
+    if stalled_source_subtasks(before, sources):
+        return "kafka_backlog_without_source_progress"
     emitted = metric_deltas(before, sources, "numRecordsOut")
     watermark = metric_deltas(before, windows, "currentInputWatermark")
     if any(delta is not None and delta > 0 for delta in watermark):
         return "watermark_advancing"
     if any(delta is not None and delta > 0 for delta in emitted):
+        if not watermark or any(delta is None for delta in watermark):
+            return "input_advancing_watermark_unavailable"
         return "input_advancing_without_watermark"
     if not emitted or any(delta is None for delta in emitted):
         return "insufficient_data_or_attempt_changed"
     lag = [row["metrics"].get("pendingRecords") for row in sources]
-    if any(value is not None and value > 0 for value in lag):
-        return "kafka_backlog_without_source_progress"
     if all(value == 0 for value in lag):
         return "waiting_for_input_no_observed_kafka_backlog"
     return "no_source_progress_backlog_unknown"
@@ -152,6 +169,9 @@ def main() -> int:
             future_delta = sum(observed) if observed else None
             status = {
                 "observation": classify(before, after),
+                "stalled_source_subtasks": stalled_source_subtasks(
+                    before, [row for row in after["subtasks"] if row["source"]]
+                ),
                 "future_events_delta": future_delta,
                 **after,
             }
