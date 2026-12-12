@@ -77,7 +77,7 @@ job_dir=/opt/flink/local-job
 python_files="$job_dir/schema.py,$job_dir/operators.py,$job_dir/sink.py"
 if [ -n "$replay_db" ]; then
   kafka_topics --describe --topic "$topic"
-  python3 clickhouse/replay.py prepare "$replay_db"
+  python3 clickhouse/replay.py prepare "$replay_db" --topic "$topic"
   exec docker compose exec -T jobmanager flink run -d -py "$job_dir/wiki_edits.py" \
     -pyfs "$python_files" --topic "$topic" --replay-database "$replay_db"
 fi

@@ -44,6 +44,56 @@ def utc_minute(value):
     return parsed.isoformat(sep=" ", timespec="seconds")
 
 
+def kafka(tool, *args):
+    return compose(
+        "exec",
+        "-T",
+        "kafka",
+        f"/opt/kafka/bin/{tool}.sh",
+        "--bootstrap-server",
+        "kafka:9092",
+        *args,
+    )
+
+
+def replay_input(topic):
+    description = kafka("kafka-topics", "--describe", "--topic", re.escape(topic))
+    topic_id = re.search(r"(?m)^Topic:\s+" + re.escape(topic) + r"\s+TopicId:\s+(\S+)", description)
+    if not topic_id:
+        raise ValueError("Could not identify the replay source topic")
+    configs = kafka(
+        "kafka-configs", "--describe", "--all", "--entity-type", "topics", "--entity-name", topic
+    )
+    cleanup = re.search(r"(?m)^\s*cleanup.policy=(\S+)", configs)
+    offsets = {}
+    for kind, setting in (("earliest", "-2"), ("latest", "-1")):
+        rows = kafka("kafka-get-offsets", "--topic", re.escape(topic), "--time", setting)
+        offsets[kind] = {}
+        for line in rows.splitlines():
+            name, partition, offset = line.rsplit(":", 2)
+            if name == topic:
+                offsets[kind][partition] = int(offset)
+    if not offsets["earliest"] or offsets["earliest"].keys() != offsets["latest"].keys():
+        raise ValueError("Could not determine the replay offsets for every partition")
+    return {
+        "topic": topic,
+        "topic_id": topic_id.group(1),
+        "cleanup": cleanup.group(1) if cleanup else None,
+        **offsets,
+    }
+
+
+def require_complete_input(original, current):
+    if original["topic_id"] != current["topic_id"] or original["earliest"] != current["earliest"]:
+        raise ValueError("Replay source topic or retained offsets changed. Compare only.")
+    if original["cleanup"] != "delete" or current["cleanup"] != "delete":
+        raise ValueError("Replay needs a Kafka topic with delete-only retention. Compare only.")
+    if any(original["earliest"].values()):
+        raise ValueError("Replay source is missing initial Kafka offsets. Compare only.")
+    if any(current["latest"][partition] < end for partition, end in original["latest"].items()):
+        raise ValueError("Replay source end offset moved backwards. Compare only.")
+
+
 def require_no_writer():
     if compose("ps", "--status", "running", "-q", "taskmanager"):
         raise ValueError(
@@ -65,10 +115,14 @@ def publish(database, job_id, finalized_minutes):
                 "exec", "-T", "jobmanager", "curl", "-fsS", f"http://127.0.0.1:8081/jobs/{job_id}"
             )
         )
-        if job["state"] != "FINISHED" or not job["name"].startswith(
-            f"wikipedia-edit-replay:{database}:"
+        if sql(f"EXISTS TABLE {database}.replay_input") != "1":
+            raise ValueError("Replay has no recorded source offsets. Compare only.")
+        original = json.loads(sql(f"SELECT manifest FROM {database}.replay_input FORMAT TSVRaw"))
+        if job["state"] != "FINISHED" or (
+            job["name"] != f"wikipedia-edit-replay:{database}:{original['topic']}"
         ):
             raise ValueError("Supply the FINISHED Flink job ID for this replay database")
+        require_complete_input(original, replay_input(original["topic"]))
         if sql(f"SELECT count() FROM ({finalized_minutes})") == "0":
             raise ValueError(
                 "The interval contains no replay windows closed before the input ended"
@@ -91,6 +145,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("prepare", "compare", "publish"))
     parser.add_argument("database", help="Fresh database named replay_<name>")
+    parser.add_argument("--topic", help="Kafka input topic, required for prepare")
     parser.add_argument("--start", type=utc_minute, help="Inclusive UTC minute")
     parser.add_argument("--end", type=utc_minute, help="Exclusive UTC minute")
     parser.add_argument("--job-id", help="FINISHED replay job ID, required for publish")
@@ -99,13 +154,18 @@ def main():
     if not re.fullmatch(r"replay_[a-z0-9_]{1,48}", database):
         parser.error("database must be named replay_<lowercase letters, digits, or underscores>")
     if args.action == "prepare":
+        if not args.topic or not re.fullmatch(r"[A-Za-z0-9._-]{1,249}", args.topic):
+            parser.error("prepare requires --topic with a valid Kafka topic name")
+        manifest = json.dumps({"manifest": json.dumps(replay_input(args.topic))})
         sql(f"""
             CREATE DATABASE {database};
             CREATE TABLE {database}.wiki_events AS wiki.wiki_events;
             CREATE TABLE {database}.wiki_metrics_1m AS {MAIN};
             GRANT INSERT ON {database}.wiki_events TO flink_writer;
             GRANT INSERT ON {database}.wiki_metrics_1m TO flink_writer;
+            CREATE TABLE {database}.replay_input (manifest String) ENGINE = TinyLog;
         """)
+        sql(f"INSERT INTO {database}.replay_input FORMAT JSONEachRow\n{manifest}\n")
         return
     if not args.start or not args.end or args.start >= args.end:
         parser.error("supply an increasing --start and --end UTC interval")
