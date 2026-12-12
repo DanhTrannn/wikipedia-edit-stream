@@ -59,13 +59,30 @@ For a savepoint created by the Kafka output experiment, resume in the same Compo
      --start 2020-01-02T10:00Z --end 2020-01-02T11:00Z
    ```
 
-3. **Publish the approved results.** Stop the project's TaskManager, keep the JobManager running, and set `REPLAY_JOB_ID` to the ID of the completed replay job.
+3. **Publish the approved results during a maintenance window.** This procedure is for the local HTTP pipeline. Publication rebuilds the entire KPI table, even for a one-minute correction. Check the size of the current table and retained copies against the available space. Leave room for the new copy and ongoing ClickHouse disk activity.
+
+   ```sh
+   docker compose exec -T clickhouse clickhouse-client --user default --query "
+     SELECT name, total_bytes FROM system.tables
+     WHERE database = 'wiki' AND startsWith(name, 'wiki_metrics_') ORDER BY name"
+   docker compose exec -T clickhouse clickhouse-client --user default --query \
+     'SELECT name, unreserved_space FROM system.disks'
+   ```
+
+   Stop the project's TaskManager, keep the JobManager running, and set `REPLAY_JOB_ID` to the ID of the completed replay job.
 
    ```sh
    docker compose stop taskmanager
    python3 clickhouse/replay.py publish replay_review --job-id "$REPLAY_JOB_ID" \
      --start 2020-01-02T10:00Z --end 2020-01-02T11:00Z
-   docker compose start taskmanager
    ```
 
-`publish` swaps the KPI table with `EXCHANGE TABLES`. Keys outside the selected replay results retain their existing counts. The previous table is kept under the name printed by the command. To resume live processing, submit the job from the savepoint with its original topic.
+   `publish` swaps the KPI table with `EXCHANGE TABLES`. Keys outside the selected replay results retain their existing counts. The operator who publishes records the exact backup table name printed by the command and keeps that table until validation and an explicit retention decision. [ClickHouse EXCHANGE](https://clickhouse.com/docs/reference/statements/exchange)
+
+4. **Verify or roll back before restarting the TaskManager.** Compare the published counts with the approved results and check the neighboring minutes. If verification fails, set `BACKUP_TABLE` to the exact table printed by this publication and run the rollback.
+
+   ```sh
+   python3 clickhouse/replay.py rollback "$BACKUP_TABLE"
+   ```
+
+   Rollback swaps the two whole tables. The backup name now points to the displaced results. If the live writer has already resumed, any rows added since publication move with the displaced table. Confirm the expected counts with SQL before restarting the TaskManager and submitting the live job from its savepoint on the original topic.

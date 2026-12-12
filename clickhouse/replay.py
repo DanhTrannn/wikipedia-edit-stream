@@ -1,6 +1,7 @@
 """Operate isolated Kafka replays and publish selected finalized KPI keys."""
 
 import argparse
+from contextlib import contextmanager
 from datetime import datetime
 from fcntl import LOCK_EX, LOCK_NB, flock
 import json
@@ -98,18 +99,24 @@ def require_no_writer():
     if compose("ps", "--status", "running", "-q", "taskmanager"):
         raise ValueError(
             "Stop the active job with a savepoint, "
-            "then stop this project's TaskManager before publishing"
+            "then stop this project's TaskManager before changing the live KPI table"
         )
 
 
-def publish(database, job_id, finalized_minutes):
+@contextmanager
+def lock_kpi_table():
     project = compose("ps", "-q", "clickhouse")
     if not project:
-        raise ValueError("Start this project's ClickHouse before publishing")
+        raise ValueError("Start this project's ClickHouse before changing the live KPI table")
     lock_path = Path(tempfile.gettempdir()) / f"wiki-kpi-publish-{project}.lock"
     with lock_path.open("a") as lock:
         flock(lock, LOCK_EX | LOCK_NB)
         require_no_writer()
+        yield
+
+
+def publish(database, job_id, finalized_minutes):
+    with lock_kpi_table():
         job = json.loads(
             compose(
                 "exec", "-T", "jobmanager", "curl", "-fsS", f"http://127.0.0.1:8081/jobs/{job_id}"
@@ -141,16 +148,30 @@ def publish(database, job_id, finalized_minutes):
         print(f"Published to {MAIN}. Previous table: {backup}")
 
 
+def rollback(backup):
+    with lock_kpi_table():
+        if sql(f"EXISTS TABLE {backup}") != "1":
+            raise ValueError(f"KPI backup does not exist: {backup}")
+        require_no_writer()
+        sql(f"EXCHANGE TABLES {MAIN} AND {backup}")
+        print(f"Restored {MAIN}. Displaced table: {backup}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare", "compare", "publish"))
-    parser.add_argument("database", help="Fresh database named replay_<name>")
+    parser.add_argument("action", choices=("prepare", "compare", "publish", "rollback"))
+    parser.add_argument("target", help="Replay database or the exact backup table for rollback")
     parser.add_argument("--topic", help="Kafka input topic, required for prepare")
     parser.add_argument("--start", type=utc_minute, help="Inclusive UTC minute")
     parser.add_argument("--end", type=utc_minute, help="Exclusive UTC minute")
     parser.add_argument("--job-id", help="FINISHED replay job ID, required for publish")
     args = parser.parse_args()
-    database = args.database
+    if args.action == "rollback":
+        if not re.fullmatch(r"wiki\.wiki_metrics_before_[0-9a-f]{32}", args.target):
+            parser.error("supply the exact backup table printed by publish")
+        rollback(args.target)
+        return
+    database = args.target
     if not re.fullmatch(r"replay_[a-z0-9_]{1,48}", database):
         parser.error("database must be named replay_<lowercase letters, digits, or underscores>")
     if args.action == "prepare":
