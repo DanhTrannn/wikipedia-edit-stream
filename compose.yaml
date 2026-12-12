@@ -34,6 +34,7 @@ services:
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: jobmanager
         parallelism.default: 1
+        python.state.cache-size: 0
         python.client.executable: /opt/pyflink/venv/bin/python3
         python.executable: /opt/pyflink/venv/bin/python3
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092

@@ -43,6 +43,8 @@ The window `[10:00:00, 10:01:00)` includes edits from `10:00:00` up to, but excl
 
 Both tables use `ReplacingMergeTree`. `FINAL` consolidates rows with the same sorting key at query time. Flink deduplicates earlier by `event_id`. When verifying a KPI, check both the count value and the number of rows returned.
 
+For 24 hours of processing time after an ID is accepted, Flink keeps the first edit and drops later records with that ID, including records with a different timestamp. After that state expires, Flink can accept the ID again. An identical detail key still collapses under `FINAL`. A different timestamp produces a separate detail row.
+
 Grafana reads finalized counts through `FINAL`. It calculates the total, peak minute, and latest finalized minute over the selected UTC range. If two minutes tie for peak activity, Grafana shows the more recent one. A range without finalized results appears blank.
 
 The Kafka output experiment uses the same detail and KPI row formats in its separate `wiki_kafka` database. Its guide includes SQL queries for those tables. [Kafka output experiment](kafka-output.md)
