@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from producer import producer
+from schema import parse_event
 
 
 def edit(**overrides):
@@ -45,11 +46,31 @@ def test_normalize_event_only_keeps_approved_fields():
         edit(meta={}),
         edit(timestamp=True),
         edit(timestamp=-1),
+        edit(timestamp=10_413_792_000),
         edit(timestamp=10**25),
     ],
 )
 def test_normalize_skips_out_of_scope_or_invalid_records(raw):
     assert producer.normalize_event(raw) is None
+
+
+@pytest.mark.parametrize("timestamp", [0, 1_577_959_205, 10_413_791_999])
+def test_normalized_producer_edit_satisfies_flink_schema(timestamp):
+    record = producer.normalize_event(edit(timestamp=timestamp))
+    assert record is not None and parse_event(json.dumps(record)) is not None
+
+
+def test_duplicate_json_key_is_rejected_before_sending(monkeypatch):
+    def fail(*_args):
+        pytest.fail("Producer sent an edit with an ambiguous identity")
+
+    monkeypatch.setattr(producer, "publish_with_ack", fail)
+    args = argparse.Namespace(topic="topic", ack_timeout=1)
+    payload = json.dumps(edit()).replace('"id": "A"', '"id": "A", "id": "B"')
+    assert producer.handle_frame(object(), args, None, "cursor", payload, lambda x: x) == (
+        0,
+        "invalid_json",
+    )
 
 
 def test_sse_frames_join_data_and_keep_cursor_separate():

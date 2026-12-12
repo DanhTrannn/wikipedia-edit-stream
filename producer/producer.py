@@ -150,12 +150,14 @@ def normalize_event(event: object) -> dict[str, str | int] | None:
     if type(timestamp) is not int or timestamp < 0:
         return None
     try:
-        utc_time = datetime.fromtimestamp(timestamp, timezone.utc).isoformat(timespec="seconds")
+        utc_time = datetime.fromtimestamp(timestamp, timezone.utc)
     except (OverflowError, OSError, ValueError):
+        return None
+    if not 1900 <= utc_time.year <= 2299:
         return None
     return dict(
         event_id=event_id,
-        event_time=utc_time.replace("+00:00", "Z"),
+        event_time=utc_time.isoformat(timespec="seconds").replace("+00:00", "Z"),
         wiki=wiki,
         namespace=namespace,
         type=event_type,
@@ -184,6 +186,15 @@ def publish_with_ack(
         raise KafkaPublishError("Kafka delivery failed before ACK")
 
 
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
 def handle_frame(
     producer: Producer,
     args: argparse.Namespace,
@@ -195,7 +206,7 @@ def handle_frame(
     if payload == "[DONE]":
         return 0, None
     try:
-        record = normalize_event(json.loads(payload))
+        record = normalize_event(json.loads(payload, object_pairs_hook=unique_object))
     except (ValueError, RecursionError):
         return 0, "invalid_json"
     if record is not None:
